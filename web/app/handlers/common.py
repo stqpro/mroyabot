@@ -1,10 +1,12 @@
 import logging
+from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
+from .. import __version__
 from ..messages.formatter import button, inline, keyboard, route
 from ..utils import dbworker as db
 from ..utils.actions import Remove
@@ -36,9 +38,14 @@ async def start(message: Message, state: FSMContext):
     )
 
 
+async def version(message: Message):
+    await message.answer(f"MROYABOT {__version__}", parse_mode=None)
+
+
 async def info(message: Message):
     await message.answer(
-        "MROYABOT ищет рейсы prosta.by, отслеживает места и помогает управлять заявками.\n"
+        f"<b>MROYABOT {escape(__version__)}</b>\n"
+        "Бот ищет рейсы prosta.by, отслеживает места и помогает управлять заявками.\n"
         "/find — поиск\n/following — подписки\n/account — личный кабинет\n/logout — выход\n"
         "Время указано по Минску. Бот независим от перевозчика."
     )
@@ -105,6 +112,7 @@ async def error(event: ErrorEvent):
 
 def register(router: Router, admin_id: int):
     router.message.register(start, Command("start"))
+    router.message.register(version, Command("version"))
     router.message.register(info, F.text == "Информация о боте")
     router.message.register(following, Command("following"))
     router.message.register(following, F.text == "Отслеживание")

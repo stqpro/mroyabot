@@ -15,6 +15,10 @@ COPY web/bot.py .
 RUN chmod -R a+rX /app
 USER bot
 
+ARG APP_VERSION=0.0.0-local
+ENV APP_VERSION=${APP_VERSION}
+LABEL org.opencontainers.image.version=${APP_VERSION}
+
 FROM runtime AS tests
 COPY --chown=bot web/tests ./tests
 CMD ["python", "-m", "unittest", "discover", "-v"]

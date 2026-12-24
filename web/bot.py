@@ -10,6 +10,7 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.types import BotCommand, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from app import __version__
 from app.handlers import cabinet, common, trip_search
 from app.notifications import deliver, scan
 from app.utils import dbworker as db
@@ -27,6 +28,7 @@ COMMANDS = [
         ("following", "отслеживаемые рейсы"),
         ("account", "личный кабинет"),
         ("logout", "завершить сессию"),
+        ("version", "версия бота"),
     )
 ]
 
@@ -116,6 +118,7 @@ def scheduler_for(bot, api, actions):
 
 
 async def main():
+    logging.getLogger(__name__).info("Запуск MROYABOT %s", __version__)
     config = load_config()
     await db.initialize(config.database_path)
     storage = create_storage(config.redis_url)

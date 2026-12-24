@@ -165,6 +165,14 @@ class Dialogs(IsolatedAsyncioTestCase):
         await self.feed("Архив поездок")
         self.assertIn("03.01.2030", (await self.feed("январь 2030 (1)")).text)
 
+    async def test_version_in_menu_and_during_search(self):
+        self.assertIn("version", [cmd.command for cmd in bot.COMMANDS])
+        self.assertIn(bot.__version__, (await self.feed("Информация о боте")).text)
+        await self.feed("/find")
+        previous = await self.state.get_state()
+        self.assertEqual((await self.feed("/version")).text, f"MROYABOT {bot.__version__}")
+        self.assertEqual(await self.state.get_state(), previous)
+
     async def test_private_commands_and_failure(self):
         self.assertIsNone(await self.feed("/start", private=False))
         self.assertIn("меню", (await self.feed("/start")).text)
