@@ -1,0 +1,9 @@
+services:
+  web:
+    image: mroyabot:${APP_VERSION:-0.0.0-local}
+    pull_policy: never
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-0.0.0-local}
+        VCS_REF: ${GITHUB_SHA:-local}

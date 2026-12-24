@@ -1,0 +1,88 @@
+name: Сборка и тесты
+on:
+  workflow_call:
+    secrets:
+      GHCR_PUBLISH_TOKEN:
+        required: false
+    inputs:
+      registry:
+        type: boolean
+        default: false
+    outputs:
+      version:
+        value: ${{ jobs.test.outputs.version }}
+      publish:
+        value: ${{ jobs.test.outputs.publish }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    env:
+      TELEGRAM_BOT_TOKEN: "1234:test"
+      TELEGRAM_ADMIN_ID: "42"
+      COMPOSE_FILE: docker-compose.yml:compose.build.yml:compose.test.yml
+      COMPOSE_PROJECT_NAME: mroyabot-ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26.x"
+      - name: Проверка правил версионирования
+        working-directory: .github/release
+        run: |
+          npm ci --ignore-scripts --no-audit
+          npm test
+      - name: Проверка правил публикации в GHCR
+        run: bash .github/release/registry.test.sh
+      - name: Определение версии
+        id: version
+        run: node .github/release/version.mjs
+      - name: Версия сборки
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "### MROYABOT $VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ruff==0.17.8
+      - run: ruff check web && ruff format --check web
+      - name: Проверка конфигурации сервера и сборки
+        run: |
+          docker compose -f docker-compose.yml config --format json | jq -e '
+            .services.web | .image == "ghcr.io/stqpro/mroyabot-private:latest"
+            and .build == null and .environment.APP_VERSION == null'
+          docker compose config --quiet
+      - run: docker compose build web tests
+      - run: docker compose run --rm tests
+      - name: Проверка версии и запуска с пустым томом
+        run: |
+          docker compose run --rm --no-deps web python -c '
+          import asyncio
+          import sys
+          import bot
+          assert bot.__version__ == sys.argv[1]
+          asyncio.run(bot.db.initialize(bot.load_config().database_path))
+          assert asyncio.run(bot.db.stats()) == (0, 0)
+          ' "$APP_VERSION"
+      - name: Проверка метаданных образа
+        run: |
+          docker image inspect "mroyabot:$APP_VERSION" | jq -e '
+            .[0].Config.Labels | .["org.opencontainers.image.version"] == env.APP_VERSION
+            and .["org.opencontainers.image.revision"] == env.GITHUB_SHA'
+      - if: always()
+        run: docker compose down
+      - name: Публикация проверенного образа в приватный GHCR
+        if: inputs.registry && (github.ref != 'refs/heads/master' || steps.version.outputs.publish == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+        run: bash .github/release/registry.sh version
