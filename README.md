@@ -16,7 +16,7 @@ Telegram-бот для поиска междугородних рейсов pros
 
 Нужны Docker с Compose v2 на Linux amd64, токен от BotFather и числовой Telegram ID администратора. Бот получает обновления через long polling. Используйте один экземпляр на токен, без активного webhook.
 
-1. Владельцу пакета доступ уже предоставлен. Для отдельной учётной записи сервера откройте [пакет mroyabot-runtime](https://github.com/users/stqpro/packages/container/package/mroyabot-runtime) → **Package settings** и выдайте ей право **Read**. Оставьте видимость **Private**. В этой учётной записи создайте [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages) только с правом `read:packages`.
+1. Владельцу пакета доступ уже предоставлен. Для отдельной учётной записи сервера откройте [пакет mroyabot-private](https://github.com/users/stqpro/packages/container/package/mroyabot-private) → **Package settings** и выдайте ей право **Read**. Оставьте видимость **Private**. В этой учётной записи создайте [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages) только с правом `read:packages`.
 2. Войдите в GHCR от имени того же системного пользователя, который запускает Compose. Замените `GITHUB_LOGIN` логином владельца токена. Введите токен в приглашении для пароля.
 
    ```sh
@@ -59,7 +59,15 @@ GitHub Actions вычисляет версию перед сборкой Docker.
 
 Для веток разработки и pull request используется суффикс `-dev.<номер запуска>`, например `4.0.0-dev.15`. Повторный запуск того же задания сохраняет номер запуска. При squash-слиянии укажите тип изменения в заголовке итогового коммита.
 
-GitHub Actions публикует проверенный образ в `ghcr.io/stqpro/mroyabot-runtime` через встроенный `GITHUB_TOKEN` с правом `packages: write`. При первой публикации workflow создаёт пустой служебный образ `bootstrap` без файлов проекта. Перед отправкой кода он запрашивает видимость пакета через API GitHub и продолжает только при `private`. Для pull request и остальных веток доступны только проверки. Архивы образа в Actions больше не загружаются.
+### Приватный пакет GHCR
+
+Образ приложения хранится в `ghcr.io/stqpro/mroyabot-private`. Репозиторий исходного кода публичный. Для pull request и веток, кроме `master` и `feature/modernize-bot`, доступны только проверки. Новые архивы образов в Actions не загружаются.
+
+1. Для публикации владелец `stqpro` создаёт короткоживущий [PAT classic](https://github.com/settings/tokens/new?scopes=write:packages) с правами `write:packages` и `read:packages`, без `repo` и `delete:packages`. Сохраните его в [Actions secrets](https://github.com/stqpro/mroyabot/settings/secrets/actions/new) под именем `GHCR_PUBLISH_TOKEN`. Токен публикации на сервере не нужен.
+2. Запустите **Re-run all jobs** для последнего push в `feature/modernize-bot`. Проверьте в сводке Actions публикацию номера версии и тега `dev`. Если секрета нет, проверка feature-ветки завершится с предупреждением без публикации. В `master` выпуск в такой ситуации блокируется.
+3. Обновляйте секрет до окончания срока действия PAT. Оставьте видимость **Private**. Не включайте наследование прав публичного репозитория и не предоставляйте ему доступ через **Manage Actions access**. По [документации GitHub](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility) доступ к приватному пакету в таком случае могут получить форки.
+
+При первой публикации от имени владельца workflow создаёт пустой служебный образ `bootstrap` без файлов проекта. Встроенный токен используется только для операций с репозиторием. Перед отправкой образа бота workflow проверяет видимость `private` через API GitHub и отказ GHCR в выдаче анонимного токена на скачивание. Если одна из проверок не пройдена, публикация останавливается.
 
 В `master` при наличии релиза сначала публикуется образ с номером версии. Затем semantic-release создаёт тег `vX.Y.Z` и GitHub Release с описанием изменений. Заданию релиза нужно право `contents: write`, а правила репозитория должны разрешать создание тегов. После проверки тега, релиза и метаданных образа workflow обновляет `latest`. Обновление работающего бота выполняется отдельно.
 

@@ -25,6 +25,6 @@ CMD ["python", "-m", "unittest", "discover", "-v"]
 
 FROM runtime AS production
 ARG VCS_REF=local
-LABEL org.opencontainers.image.source="https://github.com/stqpro/mroyabot" \
+LABEL org.opencontainers.image.url="https://github.com/stqpro/mroyabot" \
       org.opencontainers.image.revision=${VCS_REF}
 CMD ["python", "bot.py"]

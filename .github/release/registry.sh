@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=ghcr.io/stqpro/mroyabot-runtime
-package=users/stqpro/packages/container/mroyabot-runtime
+image=ghcr.io/stqpro/mroyabot-private
+package=users/stqpro/packages/container/mroyabot-private
 repo=repos/stqpro/mroyabot
 
 [[ "$GITHUB_REPOSITORY" == stqpro/mroyabot && "$GITHUB_EVENT_NAME" == push ]]
@@ -20,19 +20,33 @@ if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
   exit 0
 fi
 
-# Use an isolated login. Never copy credentials into the build context.
+# Do not grant the public repository (and potentially its forks) package access.
+if [[ -z "${GHCR_PUBLISH_TOKEN:-}" ]]; then
+  message="GHCR publication skipped. Add GHCR_PUBLISH_TOKEN and re-run this workflow."
+  echo "$message" >> "$GITHUB_STEP_SUMMARY"
+  if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+    echo "::error::$message"
+    exit 1
+  fi
+  echo "::warning::$message"
+  exit 0
+fi
+registry_user=$(GH_TOKEN="$GHCR_PUBLISH_TOKEN" gh api user --jq .login)
+[[ "$registry_user" == stqpro ]] || { echo "::error::Expected a token from stqpro."; exit 1; }
+
 DOCKER_CONFIG=$(mktemp -d)
 export DOCKER_CONFIG
 trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+printf '%s' "$GHCR_PUBLISH_TOKEN" |
+  docker login ghcr.io -u "$registry_user" --password-stdin
 
 # A 404 can also mean that an existing package is inaccessible.
 # Only an empty image may be sent before we confirm private visibility.
 for attempt in {1..10}; do
-  if metadata=$(gh api "$package"); then
+  if metadata=$(GH_TOKEN="$GHCR_PUBLISH_TOKEN" gh api "$package"); then
     break
   fi
-  if [[ "$1" != version ]] || ! jq -e '.status == "404"' <<< "$metadata" >/dev/null; then
+  if [[ "$1" != version || $(jq -r '.status' <<< "$metadata") != 404 ]]; then
     echo "::error::Cannot verify GHCR access."
     exit 1
   fi
@@ -43,7 +57,7 @@ for attempt in {1..10}; do
   fi
   sleep 3
 done
-visibility=$(jq -r 'select(.name == "mroyabot-runtime") | .visibility' <<< "$metadata")
+visibility=$(jq -r 'select(.name == "mroyabot-private") | .visibility' <<< "$metadata")
 if [[ "$visibility" != private ]]; then
   echo "::error::GHCR package must be private. Got ${visibility:-unknown}."
   exit 1

@@ -1,6 +1,9 @@
 name: Сборка и тесты
 on:
   workflow_call:
+    secrets:
+      GHCR_PUBLISH_TOKEN:
+        required: false
     inputs:
       registry:
         type: boolean
@@ -55,7 +58,7 @@ jobs:
       - name: Проверка конфигурации сервера и сборки
         run: |
           docker compose -f docker-compose.yml config --format json | jq -e '
-            .services.web | .image == "ghcr.io/stqpro/mroyabot-runtime:latest"
+            .services.web | .image == "ghcr.io/stqpro/mroyabot-private:latest"
             and .build == null and .environment.APP_VERSION == null'
           docker compose config --quiet
       - run: docker compose build web tests
@@ -81,4 +84,5 @@ jobs:
         if: inputs.registry && (github.ref != 'refs/heads/master' || steps.version.outputs.publish == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
         run: bash .github/release/registry.sh version
