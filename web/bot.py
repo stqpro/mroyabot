@@ -1,77 +1,158 @@
 import asyncio
 import logging
+from datetime import datetime, timedelta
 
-from aiogram import Bot, Dispatcher
-from aiogram.types import BotCommand
+import aiohttp
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
+from aiogram.types import BotCommand, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from app.utils.config_reader import load_config
-from app.handlers.common import register_handlers_common, register_default_handler, register_stats_handler
-from app.handlers.trip_search import register_handlers_trip_search, register_commands_trip_search
-from app.handlers.cabinet import register_handlers_cabinet, register_commands_cabinet
-from app.utils.dbworker import check_trips, clear_trips, check_dates
-from config.storage import storage
+from app.handlers import cabinet, common, trip_search
+from app.notifications import deliver, scan
+from app.utils import dbworker as db
+from app.utils.actions import Actions
+from app.utils.config_reader import Config, ConfigurationError, load_config
+from app.utils.data_requests import Prosta
+from app.utils.date_strings import MINSK
+from config.storage import create_storage
 
-logger = logging.getLogger(__name__)
-
-
-async def set_commands(bot: Bot):
-    commands = [
-        BotCommand(command="/start", description="главное меню"),
-        BotCommand(command="/find", description="поиск рейсов"),
-        BotCommand(command="/following", description="отслеживаемые рейсы"),
-        BotCommand(command="/account", description="личный кабинет")
-    ]
-    await bot.set_my_commands(commands)
-
-
-async def send_notifications(bot: Bot):
-    messages = check_trips()
-
-    for m in messages:
-        await bot.send_message(m[0], m[1], reply_markup=m[2])
+COMMANDS = [
+    BotCommand(command=cmd, description=label)
+    for cmd, label in (
+        ("start", "главное меню"),
+        ("find", "поиск рейсов"),
+        ("following", "отслеживаемые рейсы"),
+        ("account", "личный кабинет"),
+        ("logout", "завершить сессию"),
+    )
+]
 
 
-async def check_following_dates(bot: Bot):
-    messages = check_dates()
+class TelegramSession(AiohttpSession):
+    """Use the host CA store and HTTPS_PROXY when configured."""
 
-    for m in messages:
-        await bot.send_message(m[0], m[1])
+    async def create_session(self):
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(trust_env=True)
+        return self._session
+
+
+async def create_bot(config: Config):
+    token = config.token
+    session = TelegramSession()
+    if config.proxy_token:
+        # Some managed proxies substitute the secret in the URL. aiogram still
+        # needs the actual numeric bot ID to build per-bot storage keys.
+        root = "https://api.telegram.org"
+        async with (
+            aiohttp.ClientSession(
+                trust_env=True, timeout=aiohttp.ClientTimeout(total=10)
+            ) as client,
+            client.get(f"{root}/bot{token}/getMe", allow_redirects=False) as response,
+        ):
+            data = await response.json()
+            if not data.get("ok") or not data["result"].get("is_bot"):
+                raise RuntimeError("Telegram getMe failed")
+            identity = int(data["result"]["id"])
+        placeholder = token.replace("{", "{{").replace("}", "}}")
+        session.api = TelegramAPIServer(
+            base=root + "/bot" + placeholder + "/{method}",
+            file=root + "/file/bot" + placeholder + "/{path}",
+        )
+        token = f"{identity}:proxy"
+    return Bot(token, session=session, default=DefaultBotProperties(parse_mode="HTML"))
+
+
+def dispatcher(admin_id, storage, api, actions):
+    dp = Dispatcher(
+        storage=storage,
+        events_isolation=storage.create_isolation(lock_kwargs={"timeout": 120}),
+        api=api,
+        actions=actions,
+    )
+    router = Router()
+    router.message.filter(F.chat.type == "private")
+    router.callback_query.filter(
+        F.message.func(lambda m: isinstance(m, Message)),
+        F.message.chat.type == "private",
+        lambda q: q.message.chat.id == q.from_user.id,
+    )
+    common.register(router, admin_id)
+    cabinet.register_commands(router)
+    trip_search.register(router)
+    cabinet.register(router)
+    router.message.register(common.start, F.text)
+    router.callback_query.register(common.stale)
+    dp.include_router(router)
+    dp.errors.register(common.error)
+    return dp
+
+
+def scheduler_for(bot, api, actions):
+    scheduler = AsyncIOScheduler(
+        timezone=MINSK,
+        job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 60},
+    )
+    # One scan shares the schedule for users watching the same route and date.
+    last_date_check = None
+
+    async def check_routes():
+        nonlocal last_date_check
+        current = datetime.now(MINSK)
+        include_dates = last_date_check is None or current - last_date_check >= timedelta(
+            minutes=29
+        )
+        await scan(api, include_dates=include_dates)
+        if include_dates:
+            last_date_check = current
+
+    start = datetime.now(MINSK) + timedelta(seconds=2)
+    scheduler.add_job(check_routes, "interval", minutes=3, next_run_time=start)
+    scheduler.add_job(deliver, "interval", args=(bot, actions), seconds=20, next_run_time=start)
+    return scheduler
 
 
 async def main():
-    logging.basicConfig(filename='log.txt', level=logging.WARN, filemode='a',
-                        format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
-    logger.info("Starting bot...")
-
-    config = load_config('config/bot.ini')
-    logger.info(config.telegram_bot.token)
-
-    bot = Bot(token=config.telegram_bot.token, parse_mode='HTML')
-    dp = Dispatcher(bot=bot, storage=storage)
-
-    await set_commands(bot)
-
-    register_commands_trip_search(dp)
-    register_commands_cabinet(dp)
-
-    register_stats_handler(dp, config.telegram_bot.admin_id)
-
-    register_handlers_common(dp)
-    register_handlers_trip_search(dp)
-    register_handlers_cabinet(dp)
-
-    register_default_handler(dp)
-
-    scheduler = AsyncIOScheduler()
-    scheduler.add_job(send_notifications, 'interval', (bot,), minutes=3)
-    scheduler.add_job(check_following_dates, 'cron', (bot,), minute='5,35', misfire_grace_time=None)
-    scheduler.add_job(clear_trips, 'cron', minute=4, misfire_grace_time=None)
-
-    scheduler.start()
-
-    await dp.start_polling()
+    config = load_config()
+    await db.initialize(config.database_path)
+    storage = create_storage(config.redis_url)
+    try:
+        await storage.redis.ping()
+        async with (
+            await create_bot(config) as bot,
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
+        ):
+            api = Prosta(http)
+            actions = Actions(storage.redis, bot.id)
+            dp = dispatcher(config.admin_id, storage, api, actions)
+            await bot.set_my_commands(COMMANDS)
+            scheduler = scheduler_for(bot, api, actions)
+            scheduler.start()
+            try:
+                await dp.start_polling(
+                    bot,
+                    close_bot_session=False,
+                    tasks_concurrency_limit=32,
+                    tasks_shutdown_timeout=30,
+                )
+            finally:
+                scheduler.shutdown(wait=False)
+                await asyncio.sleep(0)
+    finally:
+        await storage.close()
 
 
-if __name__ == '__main__':
-    asyncio.run(main())
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+    try:
+        asyncio.run(main())
+    except ConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - avoid exposing request URLs on startup
+        raise SystemExit(
+            f"Ошибка запуска ({type(exc).__name__}). Проверьте конфигурацию, Redis и Telegram."
+        ) from None

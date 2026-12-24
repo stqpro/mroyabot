@@ -1,23 +1,33 @@
-# version: "3.9"
 services:
   redis:
-    image: "redis:alpine"
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     volumes:
-      - ./redis-data:/data:rw
-    ports:
-      - "6379"
-    networks:
-      - app-tier
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [backend]
   web:
     build: .
+    stop_grace_period: 40s
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN}
+      TELEGRAM_ADMIN_ID: ${TELEGRAM_ADMIN_ID:?Set TELEGRAM_ADMIN_ID}
+      REDIS_URL: redis://redis:6379/0
     volumes:
-      - ./bot.db:/app/bot.db:rw
-      - ./log.txt:/app/log.txt:rw
+      - bot-data:/data
     depends_on:
-      - redis
-    networks:
-      - app-tier
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [backend, default]
 
 networks:
-  app-tier:
-    driver: bridge
+  backend:
+    internal: true
+volumes:
+  bot-data:
+  redis-data:

@@ -1,230 +1,184 @@
-from peewee import *
+"""One row per active subscription. A pending notification lives in that same row."""
 
-from datetime import datetime
+import asyncio
+from functools import wraps
+from pathlib import Path
+from uuid import uuid4
 
-from ..messages.formatter import parse_notification, parse_date_notification
-from ..utils.data_requests import get_trips
+from peewee import BigIntegerField, IntegerField, Model, SqliteDatabase, TextField
 
-database = SqliteDatabase('bot.db')
+from .data_requests import Journey, Trip
+from .date_strings import now
+
+database = SqliteDatabase(None, pragmas={"journal_mode": "wal", "busy_timeout": 5000})
 
 
-class BaseModel(Model):
+class Subscription(Model):
+    id = TextField(primary_key=True, default=lambda: uuid4().hex)
+    user_id = BigIntegerField(index=True)
+    departure = TextField()
+    destination = TextField()
+    day = TextField()
+    time = TextField()  # empty for a date opening
+    places = IntegerField()
+    # NULL means watching, 0 means the date opened, otherwise the available trip ID.
+    pending = BigIntegerField(null=True)
+    attempts = IntegerField(default=0)
+    retry_at = BigIntegerField(default=0)
+
     class Meta:
         database = database
+        indexes = ((("user_id", "departure", "destination", "day", "time"), True),)
 
-
-class Trip(BaseModel):
-    user_id = CharField(max_length=12)
-    departure = CharField(max_length=16)
-    destination = CharField(max_length=16)
-    date = DateField('%Y-%m-%d')
-    time = TimeField('%H:%M')
-    places = IntegerField()
-    status = IntegerField()
-    created_at = DateTimeField()
-    updated_at = DateTimeField()
-
-
-def create_trip(user_id, departure, destination, date, time, places):
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        trip = Trip.create(
-            user_id=user_id,
-            departure=departure,
-            destination=destination,
-            date=date,
-            time=time,
-            places=places,
-            status=1,
-            created_at=datetime.now(),
-            updated_at=datetime.now()
+    def journey(self):
+        return Journey(
+            departure=self.departure,
+            destination=self.destination,
+            date=self.day,
+            time=self.time,
+            places=self.places,
+            trip_id=self.pending,
         )
 
-    database.close()
-    return trip
+
+def query(func):
+    """Keep the entire query and its connection on the same worker thread."""
+
+    @wraps(func)
+    async def run(*args, **kwargs):
+        def execute():
+            with database.connection_context():
+                return func(*args, **kwargs)
+
+        return await asyncio.to_thread(execute)
+
+    return run
 
 
-def get_user_trips(user_id, active=False):
-    database.connect(reuse_if_open=True)
+async def initialize(path: str):
+    def setup():
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        database.init(path)
+        with database.connection_context():
+            database.create_tables([Subscription], safe=True)
 
-    with database.atomic():
-        if not active:
-            trips = Trip.select().where((Trip.user_id == user_id) & (Trip.status < 2)).order_by(Trip.date, Trip.time)
-        else:
-            trips = Trip.select().where((Trip.user_id == user_id) & (Trip.status == 1)) \
-                .order_by(Trip.date, Trip.time)
-
-    database.close()
-    return trips
+    await asyncio.to_thread(setup)
 
 
-def update_trip(trip, status, places=None):
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        if not places:
-            query = Trip.update({Trip.status: status, Trip.updated_at: datetime.now()}).where(Trip.id == trip)
-        else:
-            query = Trip.update({Trip.status: status, Trip.places: places, Trip.updated_at: datetime.now()}) \
-                .where(Trip.id == trip)
-        result = query.execute()
-
-    database.close()
-    return result
-
-
-def get_active_dates():
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        trips = Trip.select(Trip.date, Trip.departure, Trip.destination).distinct().where(Trip.status == 1)
-
-    database.close()
-    return trips
-
-
-def check_active_records(date: str, departure: str, destination: str, time: str, places: int):
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        trips = Trip.select(Trip.id, Trip.user_id, Trip.places).where(
-            (Trip.date == date) & (Trip.time == time) & (Trip.status == 1) & (Trip.departure == departure) &
-            (Trip.places <= places) & (Trip.destination == destination))
-
-    database.close()
-
-    return trips
+@query
+def follow(user_id: int, journey: Journey) -> str:
+    fields = {
+        "user_id": user_id,
+        "departure": journey.departure,
+        "destination": journey.destination,
+        "day": journey.date,
+        "time": journey.time,
+    }
+    with database.atomic("IMMEDIATE"):
+        existing = Subscription.get_or_none(**fields)
+        if existing:
+            if existing.places == journey.places:
+                return "Уже отслеживается."
+            # A new identity prevents an in-flight delivery from closing a new subscription.
+            existing.delete_instance()
+        kind = (Subscription.time != "") if journey.time else (Subscription.time == "")
+        count = Subscription.select().where(Subscription.user_id == user_id, kind).count()
+        if count >= (7 if journey.time else 3):
+            return "Можно отслеживать до семи рейсов и трёх дат."
+        Subscription.create(**fields, places=journey.places)
+    return "Отслеживание включено."
 
 
-def get_user_dates(user_id):
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        dates = Trip.select(Trip.id, Trip.date, Trip.departure, Trip.destination)\
-            .where((Trip.user_id == user_id) & (Trip.status == 2)).order_by(Trip.date)
-
-    database.close()
-    return dates
+@query
+def subscriptions(user_id: int):
+    return list(
+        Subscription.select()
+        .where(Subscription.user_id == user_id)
+        .order_by(Subscription.day, Subscription.time)
+    )
 
 
-def create_user_date(user_id, date, departure, destination):
-    database.connect(reuse_if_open=True)
+@query
+def remove(user_id: int, key: str, is_date: bool):
+    kind = (Subscription.time == "") if is_date else (Subscription.time != "")
+    return (
+        Subscription.delete()
+        .where(Subscription.user_id == user_id, Subscription.id == key, kind)
+        .execute()
+    )
 
-    with database.atomic():
-        date = Trip.create(
-            user_id=user_id,
-            departure=departure,
-            destination=destination,
-            date=date,
-            time='23:59',
-            places='1',
-            status=2,
-            created_at=datetime.now(),
-            updated_at=datetime.now()
+
+@query
+def stats():
+    return (
+        Subscription.select(Subscription.user_id).distinct().count(),
+        Subscription.select().where(Subscription.time != "").count(),
+    )
+
+
+@query
+def clear_expired():
+    current = now()
+    day = current.date().isoformat()
+    Subscription.delete().where(
+        (Subscription.day < day)
+        | (
+            (Subscription.day == day)
+            & (Subscription.time != "")
+            & (Subscription.time <= current.strftime("%H:%M"))
         )
-
-    database.close()
-    return date
+    ).execute()
 
 
-def check_dates():
-    messages = []
-
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        dates = Trip.select(Trip.date, Trip.departure, Trip.destination).distinct().where(Trip.status == 2)
-
-    for item in dates:
-        trips = get_trips(item.date, item.departure, item.destination)
-
-        if trips is None:
-            continue
-
-        if len(trips) == 0:
-            continue
-
-        users = Trip.select(Trip.user_id).where((Trip.status == 2) & (Trip.date == item.date) &
-                                                (Trip.departure == item.departure) &
-                                                (Trip.destination == item.destination))
-
-        for user in users:
-            messages.append((user.user_id, parse_date_notification(item.date, item.departure, item.destination)))
-
-        query = Trip.delete().where((Trip.status == 2) & (Trip.date == item.date) & (Trip.departure == item.departure) &
-                                    (Trip.destination == item.destination))
-        query.execute()
-
-    return messages
+@query
+def routes(include_dates: bool):
+    rows = Subscription.select(
+        Subscription.day, Subscription.departure, Subscription.destination
+    ).where(Subscription.pending.is_null())
+    if not include_dates:
+        rows = rows.where(Subscription.time != "")
+    return list(rows.distinct().tuples())
 
 
-def check_trips():
-    messages = []
-
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        dates = Trip.select(Trip.date, Trip.departure, Trip.destination).distinct().where(Trip.status == 1)
-
-    for item in dates:
-        trips = get_trips(item.date, item.departure, item.destination)
-
-        if trips is None:
-            continue
-
+@query
+def enqueue(day, departure, destination, trips: list[Trip], include_dates: bool):
+    match = (
+        (Subscription.day == day)
+        & (Subscription.departure == departure)
+        & (Subscription.destination == destination)
+        & Subscription.pending.is_null()
+    )
+    with database.atomic("IMMEDIATE"):
+        if include_dates and trips:
+            Subscription.update(pending=0).where(match, Subscription.time == "").execute()
         for trip in trips:
-            concurrences = Trip.select(Trip.id, Trip.user_id, Trip.places).where(
-                (Trip.date == trip['date']) & (Trip.time == trip['time']) & (Trip.status == 1) & (
-                        Trip.departure == item.departure) &
-                (Trip.places <= trip['free_places']) & (Trip.destination == item.destination))
-
-            for c in concurrences:
-                messages.append((c.user_id, *parse_notification(item.departure, item.destination, trip['date'],
-                                                                trip['time'], c.places, trip['id'])))
-
-            query = Trip.update({Trip.status: 0, Trip.updated_at: datetime.now()}) \
-                .where(Trip.id << [c.id for c in concurrences])
-            query.execute()
-
-    database.close()
-
-    return messages
+            if trip.date == day and trip.free_places > 0:
+                Subscription.update(pending=trip.id).where(
+                    match, Subscription.time == trip.time, Subscription.places <= trip.free_places
+                ).execute()
 
 
-def clear_trips():
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        times = Trip.select(Trip.date, Trip.time).distinct()
-
-        for t in times:
-            trip_time = datetime.strptime(f"{t.date} {t.time}", '%Y-%m-%d %H:%M')
-
-            if trip_time < datetime.now():
-                query = Trip.delete().where((Trip.date == t.date) & (Trip.time == t.time))
-                query.execute()
-
-    database.close()
+@query
+def due(timestamp: int):
+    return list(
+        Subscription.select()
+        .where(Subscription.pending.is_null(False), Subscription.retry_at <= timestamp)
+        .order_by(Subscription.retry_at, Subscription.id)
+        .limit(100)
+    )
 
 
-def get_stats():
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        unique_users = Trip.select(Trip.user_id).distinct().count()
-        active_followings = Trip.select().where(Trip.status == 1).count()
-
-    database.close()
-
-    return unique_users, active_followings
+@query
+def still_pending(key):
+    return (
+        Subscription.select()
+        .where(Subscription.id == key, Subscription.pending.is_null(False))
+        .exists()
+    )
 
 
-def delete_record(record_id):
-    database.connect(reuse_if_open=True)
-
-    with database.atomic():
-        query = Trip.delete().where(Trip.id == record_id)
-        query.execute()
-
-    database.close()
+@query
+def defer(key, timestamp):
+    Subscription.update(attempts=Subscription.attempts + 1, retry_at=timestamp).where(
+        Subscription.id == key
+    ).execute()

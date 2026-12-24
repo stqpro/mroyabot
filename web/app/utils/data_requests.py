@@ -1,208 +1,260 @@
-import logging
-import requests
-
-logger = logging.getLogger(__name__)
-base_url = 'https://prosta.by'
-
-
-def get_direction_name(city_1, city_2):
-    return f"{city_1} – {city_2}"
-
-
-def get_directions():
-    response = requests.get(base_url + '/cities.get')
-
-    if response.status_code != 200:
-        logger.error('Unable to get cities data.')
-        return None
-
-    cities_data = response.json()
-
-    if cities_data['status'] != 'ok':
-        logger.error('Error while getting cities info.')
-        return None
-
-    directions = []
-
-    for c in cities_data['cities']:
-        [directions.append(x) for x in list(map(lambda p: [c['name'], p], c['cities']))]
-
-    sorted_directions = []
-
-    for d in directions:
-        tmp = [d[1], d[0]]
-
-        if d not in sorted_directions:
-            sorted_directions.append(d)
-
-        if (tmp in directions) and (tmp not in sorted_directions):
-            sorted_directions.append(tmp)
-
-    return list(map(lambda p: get_direction_name(p[0], p[1]), sorted_directions))
-
-
-def get_trips(date: str, city_1: str, city_2: str, time=None):
-    response = requests.get(base_url + '/trips.get', params={'date': date, 'city_1': city_1, 'city_2': city_2})
-
-    if response.status_code != 200:
-        logger.error('Unable to get cities data.')
-        return None
-
-    trips_data = response.json()
-
-    if trips_data['status'] != 'ok':
-        logger.error('Error while getting cities info.')
-        return None
-
-    if time is None:
-        return trips_data['trips']
-
-    return list(filter(lambda x: x['time'] == time, trips_data['trips']))
-
-
-def send_code(phone):
-    response = requests.post(base_url + '/api/confirm.send', json={'phone': phone})
-
-    if response.status_code != 200:
-        logger.error('Unable to send SMS.')
-        return None
-
-    confirm_data = response.json()
-
-    if confirm_data['status'] != 'ok':
-        logger.error('Error while sending SMS.')
-        return None
-
-    return confirm_data['confirm_id']
-
-
-def check_code(confirm_id, code):
-    response = requests.post(base_url + '/api/confirm.check', json={'confirm_id': confirm_id, 'code': code})
-
-    if response.status_code != 200:
-        logger.error('Unable to check code.')
-        return None
-
-    return response.json()
-
-
-def create_booking(token, departure, destination, date, time, places, trip_id, station):
-    user_info = get_user(token)
-
-    if user_info is None:
-        return None
-
-    if user_info['fio'] is None:
-        return {'status': 'false', 'error': 'Для бронирования рейсов необходимо указать фамилию в личном кабинете. '
-                                            '(/account).'}
-
-    response = requests.post(base_url + '/api/ticket.create',
-                             json={'personal_token': token, 'city_1': departure, 'city_2': destination, 'date': date,
-                                   'time': time, 'places': places, 'trip_id': trip_id, 'station_id': station,
-                                   'fio': user_info['fio']})
-
-    if response.status_code != 200:
-        logger.error('Unable to create booking.')
-        return None
-
-    return response.json()
-
-
-def create_reserve(token, trip, places):
-    user_info = get_user(token)
-
-    if user_info is None:
-        return None
-
-    if user_info['fio'] is None:
-        return {'status': 'false', 'error': 'Для резервирования рейсов необходимо указать фамилию в личном кабинете. '
-                                            '(/account).'}
-
-    response = requests.post(base_url + '/api/reserve.create',
-                             json={'personal_token': token, 'trip_id': trip, 'places': places, 'fio': user_info['fio']})
-
-    if response.status_code != 200:
-        logger.error('Unable to create reserve.')
-        return None
-
-    return response.json()
-
-
-def get_user(token):
-    response = requests.get(base_url + '/api/user.check', params={'personal_token': token})
-
-    if response.status_code != 200:
-        logger.error('Unable to get user info.')
-        return None
-
-    user_data = response.json()
-
-    if user_data['status'] != 'ok':
-        logger.error('Error while getting user info.')
-        return None
-
-    return user_data['user']
-
-
-def get_tickets(token, mode):
-    response = requests.get(base_url + '/api/tickets.get', params={'personal_token': token})
-
-    if response.status_code != 200:
-        logger.error('Unable to get users tickets.')
-        return None
-
-    tickets_data = response.json()
-
-    if tickets_data['status'] != 'ok':
-        logger.error('Error while getting users tickets')
-        return None
-
-    if mode == 'booking':
-        return [t for t in tickets_data['tickets'] if t['status'] in [1, 2] and t['closed'] == 0]
-
-    if mode == 'reserve':
-        return [t for t in tickets_data['tickets'] if t['status'] == 5 and t['closed'] == 0]
-
-    if mode == 'archive':
-        return [t for t in tickets_data['tickets'] if t['closed'] == 1]
-
-
-def cancel_trip(mode: str, ticket_id: int, token):
-    if mode == 'booking':
-        url = base_url + '/api/ticket.cancel'
-    else:
-        url = base_url + '/api/reserve.cancel'
-
-    response = requests.post(url, params={'personal_token': token, 'ticket_id': ticket_id})
-
-    if response.status_code != 200:
-        logger.error('Unable to cancel ticket.')
-        return None
-
-    return response.json()
-
-
-def get_stations(departure, destination):
-    response = requests.get(base_url + '/trips.get', params={'city_1': departure, 'city_2': destination})
-
-    if response.status_code != 200:
-        logger.error('Unable to get stations list.')
-        return None
-
-    stations_data = response.json()
-
-    if stations_data['status'] != 'ok':
-        logger.error('Error while getting stations list.')
-        return None
-
-    return stations_data['stations_1']
-
-
-def update_last_name(last_name, token):
-    response = requests.post(base_url + '/api/user.update', params={'fio': last_name, 'personal_token': token})
-
-    if response.status_code != 200:
-        logger.error('Unable to update users last name.')
-        return None
-
-    return response.json()
+"""Async prosta.by client. Never log URLs, bodies or exceptions containing personal data."""
+
+import asyncio
+from datetime import date
+from typing import Annotated, Literal
+
+import aiohttp
+from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError
+
+BASE_URL = "https://prosta.by"
+Name = Annotated[str, Field(min_length=1)]
+Day = Annotated[
+    str,
+    Field(pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    AfterValidator(lambda value: date.fromisoformat(value).isoformat()),
+]
+Time = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
+
+
+class ApiError(Exception):
+    """Safe, user-facing message."""
+
+
+class UncertainResult(ApiError):
+    """A write may have reached the server."""
+
+
+class City(BaseModel):
+    name: Name
+    cities: list[Name]
+
+
+class Station(BaseModel):
+    id: int
+    name: Name
+
+
+class Trip(BaseModel):
+    id: int
+    time: Time
+    date: Day
+    free_places: int = Field(ge=0)
+    car: dict | None = None
+
+
+class Schedule(BaseModel):
+    trips: list[Trip]
+    stations_1: list[Station] = Field(default_factory=list)
+
+
+class User(BaseModel):
+    client_id: int | str
+    fio: str | None = None
+
+
+class Ticket(BaseModel):
+    id: int
+    city_1: Name
+    city_2: Name
+    date: Day
+    time: str
+    status: int
+    closed: int
+    price: int | float | str | None = None
+    station_1: dict | None = None
+    station_2: dict | None = None
+    car: dict | None = None
+    driver: dict | None = None
+
+
+class Journey(BaseModel):
+    departure: Name
+    destination: Name
+    date: Day
+    time: Time | Literal[""] = ""
+    trip_id: int | None = None
+    places: int = Field(default=1, ge=1, le=4)
+
+    def matches(self, trip: Trip) -> bool:
+        return trip.id == self.trip_id and trip.time == self.time and trip.date == self.date
+
+
+class Prosta:
+    def __init__(self, session: aiohttp.ClientSession, base_url=BASE_URL):
+        self.session = session
+        self.base_url = base_url
+
+    async def _request(self, path, *, post=False, **kwargs):
+        # Only safe reads are retried. Never follow redirects with credentials.
+        for attempt in range(1 if post else 2):
+            try:
+                async with self.session.request(
+                    "POST" if post else "GET",
+                    self.base_url + path,
+                    timeout=aiohttp.ClientTimeout(total=8, connect=3, sock_read=5),
+                    allow_redirects=False,
+                    **kwargs,
+                ) as response:
+                    if response.status in (401, 403):
+                        raise ApiError(
+                            "Доступ отклонён. Выйди через /logout и войди заново через /account."
+                        )
+                    if response.status != 200:
+                        if 500 <= response.status < 600 and not post and attempt == 0:
+                            await asyncio.sleep(0.3)
+                            continue
+                        break
+                    data = await response.json()
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                if not post and attempt == 0:
+                    await asyncio.sleep(0.3)
+                    continue
+                break
+            if isinstance(data, dict):
+                if data.get("status") == "ok":
+                    return data
+                if data.get("status") in ("false", False, "error"):
+                    raise ApiError(
+                        "Сервис отклонил запрос. Проверь данные. Для повторного входа используй /logout и /account."
+                    )
+            break
+        if post:
+            raise UncertainResult(
+                "Нет подтверждения от сервиса. Проверь результат в /account перед повтором."
+            )
+        raise ApiError("Не удалось загрузить данные. Попробуй ещё раз чуть позже.")
+
+    @staticmethod
+    def _parse(schema, data):
+        try:
+            return TypeAdapter(schema).validate_python(data)
+        except ValidationError:
+            raise ApiError("Сервис вернул неожиданные данные. Попробуй позже.") from None
+
+    async def directions(self) -> dict[str, tuple[str, str]]:
+        data = await self._request("/cities.get")
+        cities = self._parse(list[City], data.get("cities"))
+        pairs = [(city.name, dest) for city in cities for dest in city.cities]
+        routes = {}
+        for a, b in pairs:
+            routes[f"{a} – {b}"] = (a, b)
+            if (b, a) in pairs:
+                routes[f"{b} – {a}"] = (b, a)
+        return routes
+
+    async def schedule(self, day: str, departure: str, destination: str) -> Schedule:
+        data = await self._request(
+            "/trips.get",
+            params={
+                "date": day,
+                "city_1": departure,
+                "city_2": destination,
+            },
+        )
+        result = self._parse(Schedule, data)
+        if any(t.date != day for t in result.trips):
+            raise ApiError("Сервис вернул расписание на другую дату.")
+        return result
+
+    async def check_trip(self, journey: Journey, *, reserve=False) -> Schedule:
+        schedule = await self.schedule(journey.date, journey.departure, journey.destination)
+        trip = next((t for t in schedule.trips if journey.matches(t)), None)
+        if (
+            trip is None
+            or (reserve and trip.free_places >= journey.places)
+            or (not reserve and trip.free_places < journey.places)
+        ):
+            raise ApiError("Расписание или число свободных мест изменилось. Повтори поиск /find.")
+        return schedule
+
+    async def send_code(self, phone):
+        data = await self._request("/api/confirm.send", post=True, json={"phone": phone})
+        return self._parse(int | Name, data.get("confirm_id"))
+
+    async def check_code(self, confirm_id, code) -> str:
+        data = await self._request(
+            "/api/confirm.check", post=True, json={"confirm_id": confirm_id, "code": code}
+        )
+        user = data.get("user")
+        return self._parse(Name, user.get("personal_token") if isinstance(user, dict) else None)
+
+    async def user(self, token) -> User:
+        data = await self._request("/api/user.check", params={"personal_token": token})
+        return self._parse(User, data.get("user"))
+
+    async def tickets(self, token, mode) -> list[Ticket]:
+        data = await self._request("/api/tickets.get", params={"personal_token": token})
+        tickets = self._parse(list[Ticket], data.get("tickets"))
+        if mode == "archive":
+            return [t for t in tickets if t.closed == 1]
+        statuses = {"booking": (1, 2), "reserve": (5,)}[mode]
+        return [t for t in tickets if t.closed == 0 and t.status in statuses]
+
+    async def _change_ticket(self, token, mode, path, *, journey=None, ticket_id=None, **kwargs):
+        try:
+            await self._request(path, post=True, **kwargs)
+        except UncertainResult as original:
+            # A matching ticket might predate this request. Report what we can
+            # observe without claiming the operation succeeded or replaying it.
+            try:
+                tickets = await self.tickets(token, mode)
+            except ApiError:
+                raise original from None
+            if journey is None:
+                found = any(t.id == ticket_id for t in tickets)
+                detail = "Заявка пока активна." if found else "Заявки уже нет в списке активных."
+            else:
+                found = any(
+                    (t.city_1, t.city_2, t.date, t.time)
+                    == (journey.departure, journey.destination, journey.date, journey.time)
+                    for t in tickets
+                )
+                detail = "В списке есть похожая заявка." if found else "Похожей заявки пока нет."
+            raise UncertainResult(
+                f"Сервис не подтвердил операцию. {detail} Проверь /account перед повтором."
+            ) from None
+
+    async def cancel(self, token, mode, ticket_id):
+        path = {"booking": "/api/ticket.cancel", "reserve": "/api/reserve.cancel"}[mode]
+        await self._change_ticket(
+            token,
+            mode,
+            path,
+            ticket_id=ticket_id,
+            params={"personal_token": token, "ticket_id": ticket_id},
+        )
+
+    async def update_last_name(self, token, name):
+        await self._request(
+            "/api/user.update", post=True, params={"fio": name, "personal_token": token}
+        )
+
+    async def create(self, token, journey: Journey, station_id: int | None = None):
+        user = await self.user(token)
+        if not user.fio:
+            raise ApiError("Укажи фамилию в личном кабинете /account.")
+        schedule = await self.check_trip(journey, reserve=station_id is None)
+        payload = {
+            "personal_token": token,
+            "trip_id": journey.trip_id,
+            "places": journey.places,
+            "fio": user.fio,
+        }
+        if station_id is None:
+            await self._change_ticket(
+                token, "reserve", "/api/reserve.create", journey=journey, json=payload
+            )
+            return
+        if not any(s.id == station_id for s in schedule.stations_1):
+            raise ApiError("Остановка больше недоступна. Повтори поиск /find.")
+        payload.update(
+            city_1=journey.departure,
+            city_2=journey.destination,
+            date=journey.date,
+            time=journey.time,
+            station_id=station_id,
+        )
+        await self._change_ticket(
+            token, "booking", "/api/ticket.create", journey=journey, json=payload
+        )

@@ -1,0 +1,15 @@
+*
+!web/
+web/*
+!web/requirements.txt
+!web/bot.py
+!web/app/
+!web/tests/
+!web/config/
+web/config/*
+!web/config/storage.py
+**/__pycache__
+**/*.db*
+**/*.ini
+**/.env*
+**/*.log

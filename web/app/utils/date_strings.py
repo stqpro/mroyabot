@@ -1,99 +1,66 @@
-import datetime
-import re
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
-weekdays = [
-    'понедельник',
-    'вторник',
-    'среда',
-    'четверг',
-    'пятница',
-    'суббота',
-    'воскресенье'
+MINSK = ZoneInfo("Europe/Minsk")
+WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+MONTHS = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
 ]
-
-adapted_weekdays = [
-    'понедельник',
-    'вторник',
-    'среду',
-    'четверг',
-    'пятницу',
-    'субботу',
-    'воскресенье'
-]
-
-months = [
-    'января',
-    'февраля',
-    'марта',
-    'апреля',
-    'мая',
-    'июня',
-    'июля',
-    'августа',
-    'сентября',
-    'октября',
-    'ноября',
-    'декабря'
-]
+RELATIVE = ("сегодня", "завтра", "послезавтра")
 
 
-def generate_date_strings(offset=2, length=15):
-    dates = []
-    current_date = datetime.datetime.today() + datetime.timedelta(days=offset)
-
-    for i in range(length):
-        dates.append(f"{weekdays[current_date.weekday()]}, {current_date.day} {months[current_date.month - 1]}")
-        current_date += datetime.timedelta(days=1)
-
-    return dates
+def now() -> datetime:
+    return datetime.now(MINSK)
 
 
-def parse_date_string(date_string: str):
-    if date_string.lower() == 'сегодня':
-        return datetime.datetime.today().strftime('%Y-%m-%d')
+def readable(day: date) -> str:
+    return f"{WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
 
-    if date_string.lower() == 'завтра':
-        return (datetime.datetime.today() + datetime.timedelta(days=1)).strftime('%Y-%m-%d')
 
-    if date_string.lower() == 'послезавтра':
-        return (datetime.datetime.today() + datetime.timedelta(days=2)).strftime('%Y-%m-%d')
+def generate_date_strings(offset=2, length=13, today=None):
+    today = today or now().date()
+    return [readable(today + timedelta(days=i)) for i in range(offset, offset + length)]
 
-    dates = generate_date_strings(offset=0, length=30)
 
-    for idx, date in enumerate(dates):
-        if date_string.lower() == date:
-            return (datetime.datetime.today() + datetime.timedelta(days=idx)).strftime('%Y-%m-%d')
-
-    formats_with_year = ['%d/%m/%y', '%d/%m/%Y', '%d.%m.%y', '%d.%m.%Y', '%d-%m-%y', '%d-%m-%Y']
-
-    for fmt in formats_with_year:
+def parse_date_string(date_string: str, today=None) -> str | None:
+    today = today or now().date()
+    text = date_string.strip().lower()
+    if text in RELATIVE:
+        return (today + timedelta(days=RELATIVE.index(text))).isoformat()
+    # Enumerating calendar dates handles year boundaries and leap days without a dummy year.
+    for offset in range(31):
+        day = today + timedelta(days=offset)
+        if text == readable(day):
+            return day.isoformat()
+    text = text.replace("/", ".").replace("-", ".")
+    for candidate in (
+        [f"{text}.{year}" for year in (today.year, today.year + 1)]
+        if text.count(".") == 1
+        else [text]
+    ):
         try:
-            parsed_date = datetime.datetime.strptime(date_string, fmt)
-            if -2 < (parsed_date - datetime.datetime.today()).days < 30:  # today .. 30 days
-                return parsed_date.strftime('%Y-%m-%d')
-
+            fmt = "%d.%m.%y" if len(candidate.split(".")[-1]) == 2 else "%d.%m.%Y"
+            day = datetime.strptime(candidate, fmt).date()
         except ValueError:
-            pass
-
-    formats_without_year = ['%d/%m', '%d.%m', '%d-%m']
-
-    for fmt in formats_without_year:
-        try:
-            parsed_date = datetime.datetime.strptime(date_string, fmt).replace(year=datetime.datetime.today().year)
-            if -2 < (parsed_date - datetime.datetime.today()).days < 30:  # today .. 30 days
-                return parsed_date.strftime('%Y-%m-%d')
-            else:
-                parsed_date = datetime.datetime.strptime(date_string, fmt)\
-                    .replace(year=datetime.datetime.today().year + 1)
-                if -2 < (parsed_date - datetime.datetime.today()).days < 30:  # today .. 30 days
-                    return parsed_date.strftime('%Y-%m-%d')
-
-        except ValueError:
-            pass
-
+            continue
+        if 0 <= (day - today).days <= 30:
+            return day.isoformat()
     return None
 
 
-def generate_readable_date(date: str) -> str:
-    parsed_date = datetime.datetime.strptime(date, '%Y-%m-%d')
-    return f"{adapted_weekdays[parsed_date.weekday()]}, {parsed_date.day} {months[parsed_date.month - 1]}"
+def expired(day: str, time: str = "", at: datetime | None = None) -> bool:
+    current = (at or now()).astimezone(MINSK)
+    if not time:
+        return day < current.date().isoformat()
+    return f"{day} {time}" <= current.strftime("%Y-%m-%d %H:%M")

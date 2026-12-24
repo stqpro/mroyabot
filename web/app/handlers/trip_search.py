@@ -1,440 +1,210 @@
-from aiogram import Dispatcher, types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters.state import State, StatesGroup
-from aiogram.utils.callback_data import CallbackData
+import re
 
-from .cabinet import get_token
-from ..utils.data_requests import get_directions, get_trips, create_reserve, get_stations, create_booking
-from ..utils.date_strings import *
-from ..messages.formatter import parse_trips_info
-from ..utils.actions import Action
-from ..utils.dbworker import create_trip, get_user_trips, update_trip, get_user_dates, create_user_date
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, Message
 
-request_cb = CallbackData('do', 'action', 'departure', 'destination', 'date', 'time', 'id', 'places', sep='|')
+from ..messages.formatter import button, car_info, inline, keyboard, route, trip_buttons
+from ..utils import dbworker as db
+from ..utils.actions import Actions, Choice
+from ..utils.data_requests import ApiError, Journey, Prosta, UncertainResult
+from ..utils.date_strings import expired, generate_date_strings, parse_date_string
+from .common import authorized, reset
 
 
 class TripSearch(StatesGroup):
-    main_menu = State()
     direction = State()
     date = State()
     time = State()
     station = State()
 
 
-async def start_trip_search(message: types.Message, state: FSMContext):
-    user_data = await state.get_data()
-
-    for item in ['departure', 'destination', 'date', 'time', 'places', 'trip_id']:
-        user_data.pop(item, None)
-
-    await state.set_data(user_data)
-
-    directions = get_directions()
-
-    if directions is None:
-        await message.answer('<b>Ошибка.</b> Не удалось загрузить список доступных маршрутов.')
-        return
-
-    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2, input_field_placeholder='Выбор маршрута')
-    keyboard.add(*directions)
-
-    await TripSearch.direction.set()
-    await message.answer('Выбери интересующий маршрут.', reply_markup=keyboard)
-
-
-async def direction_chosen(message: types.Message, state: FSMContext):
-    directions = get_directions()
-
-    if message.text not in directions:
-        keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2,
-                                             input_field_placeholder='Выбор маршрута')
-        keyboard.add(*directions)
-
-        await message.answer('Указанный маршрут не найден.', reply_markup=keyboard)
-        return
-
-    departure, destination = message.text.split(" – ", maxsplit=1)
-
-    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=1, input_field_placeholder='Дата поездки')
-    keyboard.row('сегодня', 'завтра')
-    keyboard.add(*generate_date_strings(offset=2, length=13), 'Назад')
-
-    text = 'Выбери дату поездки из списка или введи вручную в одном из следующих форматов:\n' \
-           '<em>ДД.ММ.ГГГГ, ДД/ММ/ГГГГ, ДД-ММ-ГГГГ.</em>\n\nЕсли на указанную дату бронирование ещё не началось, ' \
-           'можно включить <b>отслеживание даты</b>, и как только бронирование откроется, ты получишь уведомление ' \
-           '<em>(работает с датами, до которых не более 30 дней)</em>.'
-
-    await state.update_data(departure=departure, destination=destination)
-    await TripSearch.date.set()
-    await message.answer(text, reply_markup=keyboard)
-
-
-async def date_chosen(message: types.Message, state: FSMContext):
-    if message.text.lower() == 'назад':
-        data = await state.get_data()
-        data.pop('departure', None)
-        data.pop('destination', None)
-        await state.set_data(data)
-
-        await start_trip_search(message, state)
-        return
-
-    parsed_date = parse_date_string(message.text.lower())
-
-    if parsed_date is None:
-        return
-
-    user_data = await state.get_data()
-
-    trips = get_trips(parsed_date, user_data['departure'], user_data['destination'])
-
-    if trips is None:
-        await message.answer('<b>Ошибка.</b> Не удалось загрузить список рейсов.')
-        return
-
-    if len(trips) == 0:
-        keyboard = types.InlineKeyboardMarkup()
-        button_data = request_cb.new(
-            action=Action.FOLLOW_DATE.value,
-            departure=user_data['departure'],
-            destination=user_data['destination'],
-            date=parsed_date,
-            time='-',
-            id='-',
-            places='-'
-        )
-        keyboard.add(types.InlineKeyboardButton('Отслеживать дату', callback_data=button_data))
-        await message.answer('В выбранный день рейсы не найдены.', reply_markup=keyboard)
-        return
-
-    merged_trips = {}
-
-    for t in trips:
-        merged_trips.setdefault(t['time'], 0)
-        merged_trips[t['time']] += t['free_places']
-
-    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2, input_field_placeholder='Время поездки')
-    keyboard.add(*[f"{key} (мест: {value})" for key, value in merged_trips.items()], 'Назад')
-
-    await state.update_data(date=parsed_date)
-    await TripSearch.time.set()
-    await message.answer('Выбери время поездки.', reply_markup=keyboard)
-
-
-async def time_chosen(message: types.Message, state: FSMContext):
-    if message.text.lower() == 'назад':
-        data = await state.get_data()
-        data.pop('date')
-
-        # подмена текста сообщения на случай нажатия кнопки 'Назад'
-        message.text = f"{data['departure']} – {data['destination']}"
-
-        await state.set_data(data)
-        await direction_chosen(message, state)
-        return
-
-    parsed_time = message.text.split(' ', maxsplit=1)[0]
-    if not re.match(r'^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$', parsed_time):
-        return None
-
-    user_data = await state.get_data()
-    trips = get_trips(user_data['date'], user_data['departure'], user_data['destination'], parsed_time)
-
-    if len(trips) == 0:
-        await message.answer('На выбранное время рейсы не найдены.')
-        return
-
-    answer_data = parse_trips_info(trips, f"{user_data['departure']} – {user_data['destination']}")
-
-    for msg in answer_data:
-        keyboard = types.InlineKeyboardMarkup()
-
-        args = {
-            'departure': user_data['departure'],
-            'destination': user_data['destination'],
-            'date': user_data['date'],
-            'time': parsed_time,
-            'id': msg['id'],
-            'places': msg['places']
-        }
-
-        if msg['places'] < 4:
-            follow_button_data = request_cb.new(action=Action.FOLLOW_START.value, **args)
-            reserve_button_data = request_cb.new(action=Action.RESERVE_START.value, **args)
-            keyboard.row(types.InlineKeyboardButton('Отслеживать', callback_data=follow_button_data),
-                         types.InlineKeyboardButton('Резерв', callback_data=reserve_button_data))
-
-        if msg['places'] > 0:
-            booking_button_data = request_cb.new(action=Action.BOOKING_START.value, **args)
-            keyboard.row(types.InlineKeyboardButton('Забронировать', callback_data=booking_button_data))
-
-        await message.answer(msg['message'], reply_markup=keyboard)
-
-
-async def station_chosen(message: types.Message, state: FSMContext):
-    if message.text.lower() == 'отменить':
-        await message.answer('Бронирование отменено. Возвращаемся к поиску рейсов.')
-        await start_trip_search(message, state)
-        return
-
-    token = await get_token(state)
-
-    if token is None:
-        await message.answer('<b>Ошибка.</b> Бронирование доступно только авторизованным пользователям. '
-                             'Пройди авторизацию в личном кабинете (/account).\n\n'
-                             'Возвращаемся к поиску рейсов.')
-        await start_trip_search(message, state)
-        return
-
-    user_data = await state.get_data()
-    stations = get_stations(user_data['departure'], user_data['destination'])
-
-    if stations is None:
-        await message.answer('<b>Ошибка</b>. Не удалось обработать сообщение.\n\nВозвращаемся к поиску рейсов.')
-        await start_trip_search(message, state)
-        return
-
-    for s in stations:
-        if s['name'].lower() == message.text.lower():
-
-            booking_data = create_booking(token, user_data['departure'], user_data['destination'], user_data['date'],
-                                          user_data['time'], user_data['places'], user_data['trip_id'], s['id'])
-
-            if booking_data is None:
-                await message.answer('<b>Ошибка</b>. Не удалось создать бронирование.')
-
-            elif booking_data['status'] == 'false':
-                await message.answer(f'<b>Ошибка</b>. {booking_data["error"]}')
-
-            else:
-                await message.answer('Бронирование успешно создано.\n<em>Надень в автобусе маску, пожалуйста.</em>\n\n'
-                                     'Возвращаемся к поиску рейсов.')
-
-            await start_trip_search(message, state)
-            return
-
-
-async def callback_start(query: types.CallbackQuery, callback_data: dict):
-    callback_data.pop('@')
-    keyboard = types.InlineKeyboardMarkup()
-    buttons = []
-
-    args = callback_data.copy()
-    args.pop('places')
-
-    if args['action'] == Action.BOOKING_START.value:
-        args.update({'action': Action.BOOKING_PLACES.value})
-
-        for i in range(1, min(int(callback_data['places']) + 1, 5)):
-            buttons.append(types.InlineKeyboardButton(str(i), callback_data=request_cb.new(places=str(i), **args)))
-
-    else:
-
-        if args['action'] == Action.FOLLOW_START.value:
-            args.update({'action': Action.FOLLOW_PLACES.value})
-        elif args['action'] == Action.RESERVE_START.value:
-            args.update({'action': Action.RESERVE_PLACES.value})
-
-        for i in range(int(callback_data['places']) + 1, 5):
-            buttons.append(types.InlineKeyboardButton(str(i), callback_data=request_cb.new(places=str(i), **args)))
-
-    keyboard.row(*buttons)
-
-    args.update({'action': Action.CANCEL.value, 'places': callback_data['places']})
-    keyboard.row(types.InlineKeyboardButton('Отмена', callback_data=request_cb.new(**args)))
-
-    await query.message.edit_reply_markup(keyboard)
-    await query.answer('Укажи необходимое количество мест.')
-
-
-async def callback_follow_places(query: types.CallbackQuery, callback_data: dict):
-    trip_time = datetime.datetime.strptime(f"{callback_data['date']} {callback_data['time']}", "%Y-%m-%d %H:%M")
-
-    if trip_time < datetime.datetime.now():
-        await query.answer('Нельзя отслеживать уехавшие маршрутки...', show_alert=True)
-        await query.message.edit_reply_markup(None)
-        return
-
-    user_trips = get_user_trips(query.message.chat.id)
-
-    if len([t for t in user_trips if t.status == 1]) > 6:
-        await query.answer('Ты можешь отслеживать не более семи рейсов.', show_alert=True)
-        return
-
-    for t in user_trips:
-        if t.departure.lower() == callback_data['departure'].lower() \
-                and t.destination.lower() == callback_data['destination'].lower() \
-                and t.date == callback_data['date'] \
-                and t.time == callback_data['time']:
-
-            if t.places == int(callback_data['places']):
-                updated_places = None
-
-                if t.status == 1:
-                    await query.answer('Ты уже отслеживаешь этот рейс.', show_alert=True)
-
-                    try:
-                        callback_data['places'] = int(query.message.reply_markup.inline_keyboard[0][0]['text']) - 1
-                        await callback_cancel(query, callback_data)
-                    except ValueError:
-                        await query.message.edit_reply_markup(reply_markup=None)
-
-                    return
-
-            else:
-                updated_places = callback_data['places']
-
-            update_trip(t.id, True, updated_places)
-            await query.answer('Отслеживание рейса возобновлено.', show_alert=True)
-
-            try:
-                callback_data['places'] = int(query.message.reply_markup.inline_keyboard[0][0]['text']) - 1
-                await callback_cancel(query, callback_data)
-            except ValueError:
-                await query.message.edit_reply_markup(reply_markup=None)
-
-            return
-
-    create_trip(
-        query.message.chat.id,
-        callback_data['departure'],
-        callback_data['destination'],
-        callback_data['date'],
-        callback_data['time'],
-        callback_data['places']
+async def start_trip_search(message: Message, state: FSMContext, api: Prosta):
+    routes = await api.directions()
+    if not routes:
+        raise ApiError("Сейчас нет доступных маршрутов. Попробуй /find позже.")
+    await reset(state)
+    await state.update_data(routes=routes)
+    await state.set_state(TripSearch.direction)
+    await message.answer("Выбери интересующий маршрут.", reply_markup=keyboard(*routes))
+
+
+async def ask_date(message, state):
+    await state.set_state(TripSearch.date)
+    await message.answer(
+        "Выбери дату или введи её в формате ДД.ММ.ГГГГ. Можно отслеживать даты на 30 дней вперёд.",
+        reply_markup=keyboard("сегодня", "завтра", *generate_date_strings(), "Назад"),
     )
 
-    await query.answer('Рейс добавлен в отслеживаемые.', show_alert=True)
 
-    try:
-        callback_data['places'] = int(query.message.reply_markup.inline_keyboard[0][0]['text']) - 1  # not sure
-        await callback_cancel(query, callback_data)
-    except ValueError:
-        await query.message.edit_reply_markup(reply_markup=None)
-
-
-async def callback_booking_places(query: types.CallbackQuery, callback_data: dict, state: FSMContext):
-    stations = get_stations(callback_data['departure'], callback_data['destination'])
-
-    if stations is None:
-        await query.answer('Ошибка. Не удалось загрузить список остановочных пунктов.', show_alert=True)
-        return
-
-    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, input_field_placeholder='Место посадки', row_width=1)
-    keyboard.add(*[s['name'] for s in stations], 'Отменить')
-
-    await state.update_data({'departure': callback_data['departure'],
-                             'destination': callback_data['destination'],
-                             'date': callback_data['date'],
-                             'time': callback_data['time'],
-                             'places': callback_data['places'],
-                             'trip_id': callback_data['id']})
-
-    await query.answer()
-    await query.message.reply('Выбери место посадки.', reply_markup=keyboard)
-    await TripSearch.station.set()
+async def direction_chosen(message: Message, state: FSMContext):
+    routes = (await state.get_data()).get("routes", {})
+    if message.text not in routes:
+        raise ApiError("Выбери маршрут из списка или повтори поиск /find.")
+    departure, destination = routes[message.text]
+    await state.update_data(departure=departure, destination=destination)
+    await ask_date(message, state)
 
 
-async def callback_reserve_places(query: types.CallbackQuery, callback_data: dict, state: FSMContext):
-    token = await get_token(state)
-
-    if token is None:
-        await query.message.reply('<b>Ошибка.</b> Резервирование доступно только авторизованным пользователям. '
-                                  'Пройди авторизацию в личном кабинете (/account).')
-        await query.answer()
-        callback_data['places'] = int(query.message.reply_markup.inline_keyboard[0][0]['text']) - 1  # not sure
-        await callback_cancel(query, callback_data)
-        return
-
-    reserve_data = create_reserve(token, callback_data['id'], callback_data['places'])
-
-    if reserve_data is None:
-        await query.answer('Возникла ошибка при отправке запроса.', show_alert=True)
-
-    elif reserve_data['status'] == 'false':
-        await query.answer()
-        await query.message.reply(f'<b>Ошибка.</b> {reserve_data["error"]}')
-
-    else:
-        await query.message.reply('Резервирование создано. Когда на этот рейс появятся свободные места, '
-                                  'оператор свяжется с тобой.')
-
-    callback_data['places'] = int(query.message.reply_markup.inline_keyboard[0][0]['text']) - 1  # not sure
-    await callback_cancel(query, callback_data)
-    return
-
-
-async def callback_cancel(query: types.CallbackQuery, callback_data: dict):
-    try:
-        callback_data.pop('@')
-        callback_data.pop('action')
-    except KeyError:
-        pass
-
-    keyboard = types.InlineKeyboardMarkup()
-
-    if int(callback_data['places']) < 4:
-        follow_button_data = request_cb.new(action=Action.FOLLOW_START.value, **callback_data)
-        reserve_button_data = request_cb.new(action=Action.RESERVE_START.value, **callback_data)
-        keyboard.row(types.InlineKeyboardButton('Отслеживать', callback_data=follow_button_data),
-                     types.InlineKeyboardButton('Резерв', callback_data=reserve_button_data))
-
-    if int(callback_data['places']) > 0:
-        booking_button_data = request_cb.new(action=Action.BOOKING_START.value, **callback_data)
-        keyboard.row(types.InlineKeyboardButton('Забронировать', callback_data=booking_button_data))
-
-    await query.answer()
-    await query.message.edit_reply_markup(keyboard)
-
-    return
-
-
-async def callback_follow_date(query: types.CallbackQuery, callback_data: dict):
-    dates = get_user_dates(query.message.chat.id)
-
-    if len(dates) > 2:
-        await query.answer('Ты можешь отслеживать не более трёх дат.', show_alert=True)
-        return
-
-    for d in dates:
-        if d.date == callback_data['date'] \
-                and d.departure == callback_data['departure'] \
-                and d.destination == callback_data['destination']:
-            await query.message.edit_reply_markup(None)
-            await query.answer('Ты уже отслеживаешь эту дату.', show_alert=True)
+async def date_chosen(message: Message, state: FSMContext, api: Prosta, actions: Actions):
+    if message.text.lower() == "назад":
+        return await start_trip_search(message, state, api)
+    day = parse_date_string(message.text)
+    if not day:
+        raise ApiError("Проверь дату. Введи ДД.ММ.ГГГГ в пределах ближайших 30 дней.")
+    data = await state.get_data()
+    j = Journey(departure=data["departure"], destination=data["destination"], date=day)
+    schedule = await api.schedule(day, j.departure, j.destination)
+    if not schedule.trips:
+        if expired(day) or day == parse_date_string("сегодня"):
+            await message.answer("На сегодня рейсы не найдены. Выбери другую дату.")
             return
+        ref = await actions.save(message.chat.id, j)
+        await message.answer(
+            "В выбранный день рейсы не найдены.",
+            reply_markup=inline([button("Отслеживать дату", Choice(ref=ref, action="date"))]),
+        )
+        return
+    times = {}
+    for trip in schedule.trips:
+        if not expired(day, trip.time):
+            times[trip.time] = times.get(trip.time, 0) + trip.free_places
+    if not times:
+        await message.answer("Все рейсы уже отправились. Выбери другую дату.")
+        return
+    await state.update_data(date=day)
+    await state.set_state(TripSearch.time)
+    await message.answer(
+        "Выбери время поездки.",
+        reply_markup=keyboard(*(f"{t} (мест: {n})" for t, n in sorted(times.items())), "Назад"),
+    )
 
-    create_user_date(query.message.chat.id, callback_data['date'],
-                     callback_data['departure'], callback_data['destination'])
 
-    await query.answer()
-    await query.message.edit_text('<b>Отслеживание создано.</b> Когда на эту дату откроется бронирование, '
-                                  'ты получишь уведомление.', reply_markup=None)
+async def time_chosen(message: Message, state: FSMContext, api: Prosta, actions: Actions):
+    if message.text.lower() == "назад":
+        return await ask_date(message, state)
+    time = message.text.split(" ", 1)[0]
+    if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", time):
+        raise ApiError("Выбери время или введи его в формате ЧЧ:ММ.")
+    time = time.zfill(5)
+    data = await state.get_data()
+    day, a, b = data["date"], data["departure"], data["destination"]
+    if expired(day, time):
+        raise ApiError("Этот рейс уже отправился. Выбери другое время.")
+    schedule = await api.schedule(day, a, b)
+    trips = [t for t in schedule.trips if t.time == time]
+    if not trips:
+        raise ApiError("На это время рейсы не найдены. Выбери другое время.")
+    for t in trips:
+        j = Journey(departure=a, destination=b, date=day, time=time, trip_id=t.id)
+        ref = await actions.save(message.chat.id, j)
+        await message.answer(
+            f"{route(j)}\nСвободных мест — {t.free_places}\n{car_info(t.car)}",
+            reply_markup=trip_buttons(ref, t.free_places),
+        )
 
-    return
+
+async def choose_places(query, choice, journey, api):
+    schedule = await api.schedule(journey.date, journey.departure, journey.destination)
+    trip = next((t for t in schedule.trips if journey.matches(t)), None)
+    if trip is None:
+        raise ApiError("Рейс больше не найден. Повтори поиск /find.")
+    if choice.action == "back":
+        markup = trip_buttons(choice.ref, trip.free_places)
+    else:
+        options = (
+            range(1, min(4, trip.free_places) + 1)
+            if choice.action == "book"
+            else range(trip.free_places + 1, 5)
+        )
+        if not options:
+            raise ApiError("Количество мест изменилось. Повтори поиск /find.")
+        markup = inline(
+            [button(str(n), choice.model_copy(update={"places": n})) for n in options],
+            [button("Отмена", Choice(ref=choice.ref, action="back"))],
+        )
+    await query.message.edit_reply_markup(reply_markup=markup)
 
 
-def register_commands_trip_search(dp: Dispatcher):
-    dp.register_message_handler(start_trip_search, commands="find", state='*')
+async def choose(
+    query: CallbackQuery, callback_data: Choice, state: FSMContext, api: Prosta, actions: Actions
+):
+    choice = callback_data
+    await query.answer(
+        "Укажи число мест."
+        if not choice.places and choice.action in ("book", "follow", "reserve")
+        else None
+    )
+    uid = query.from_user.id
+    journey = await actions.load(uid, choice.ref)
+    if expired(journey.date, journey.time) or (choice.action == "date") != (not journey.time):
+        raise ApiError("Выбор устарел. Повтори поиск /find.")
+    if choice.action == "date":
+        await query.message.answer(await db.follow(uid, journey))
+        return
+    if choice.places == 0:
+        return await choose_places(query, choice, journey, api)
+    if not 1 <= choice.places <= 4:
+        raise ApiError("Можно выбрать от одного до четырёх мест.")
+    journey.places = choice.places
+    if choice.action == "follow":
+        await query.message.answer(await db.follow(uid, journey))
+        return
+    token = await authorized(state)
+    if choice.action == "reserve":
+        async with actions.once(uid, f"reserve:{choice.ref}"):
+            await api.create(token, journey)
+        await query.message.answer("Резервирование создано. Проверь заявку в /account.")
+    elif choice.action == "book":
+        schedule = await api.check_trip(journey)
+        if not schedule.stations_1:
+            raise ApiError("Список остановок пока недоступен. Повтори выбор рейса.")
+        stations = {s.name: s.id for s in schedule.stations_1}
+        await reset(state)
+        await state.update_data(journey=journey.model_dump(), ref=choice.ref, stations=stations)
+        await state.set_state(TripSearch.station)
+        await query.message.answer(
+            f"{route(journey)}\nМест — {journey.places}\n"
+            "Выбери место посадки для подтверждения бронирования.",
+            reply_markup=keyboard(*stations, "Отменить", width=1),
+        )
 
 
-def register_handlers_trip_search(dp: Dispatcher):
-    dp.register_message_handler(direction_chosen, state=TripSearch.direction)
-    dp.register_message_handler(date_chosen, state=TripSearch.date)
-    dp.register_message_handler(time_chosen, state=TripSearch.time)
-    dp.register_message_handler(station_chosen, state=TripSearch.station)
+async def station_chosen(message: Message, state: FSMContext, api: Prosta, actions: Actions):
+    if message.text.lower() == "отменить":
+        await reset(state)
+        await message.answer(
+            "Бронирование отменено.", reply_markup=keyboard("Поиск рейсов", "Личный кабинет")
+        )
+        return
+    token = await authorized(state)
+    data = await state.get_data()
+    journey = Journey.model_validate(data["journey"])
+    if expired(journey.date, journey.time):
+        raise ApiError("Рейс уже отправился. Повтори поиск /find.")
+    station_id = data["stations"].get(message.text)
+    if station_id is None:
+        raise ApiError("Выбери остановку из списка.")
+    try:
+        async with actions.once(message.chat.id, f"book:{data['ref']}"):
+            await api.create(token, journey, station_id)
+    except UncertainResult:
+        await reset(state)
+        raise
+    await reset(state)
+    await message.answer(
+        "Бронирование создано. Проверь поездку в /account.",
+        reply_markup=keyboard("Поиск рейсов", "Личный кабинет"),
+    )
 
-    dp.register_callback_query_handler(callback_cancel, request_cb.filter(action=Action.CANCEL.value), state="*")
 
-    for action in [Action.FOLLOW_START.value, Action.RESERVE_START.value, Action.BOOKING_START.value]:
-        dp.register_callback_query_handler(callback_start,
-                                           request_cb.filter(action=action), state='*')
-
-    dp.register_callback_query_handler(callback_follow_places, request_cb.filter(action=Action.FOLLOW_PLACES.value),
-                                       state="*")
-    dp.register_callback_query_handler(callback_reserve_places, request_cb.filter(action=Action.RESERVE_PLACES.value),
-                                       state="*")
-    dp.register_callback_query_handler(callback_booking_places, request_cb.filter(action=Action.BOOKING_PLACES.value),
-                                       state="*")
-    dp.register_callback_query_handler(callback_follow_date, request_cb.filter(action=Action.FOLLOW_DATE.value),
-                                       state="*")
+def register(router: Router):
+    router.message.register(start_trip_search, Command("find"))
+    router.message.register(start_trip_search, F.text == "Поиск рейсов")
+    router.message.register(direction_chosen, TripSearch.direction, F.text)
+    router.message.register(date_chosen, TripSearch.date, F.text)
+    router.message.register(time_chosen, TripSearch.time, F.text)
+    router.message.register(station_chosen, TripSearch.station, F.text)
+    router.callback_query.register(choose, Choice.filter())
