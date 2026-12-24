@@ -58,6 +58,18 @@ class ApiTests(IsolatedAsyncioTestCase):
             return web.Response(text="<html>bad response</html>")
         return web.json_response(self.reply)
 
+    async def test_schedule_clamps_negative_free_places(self):
+        for raw, expected in [(-4, 0), ("-1", 0), (0, 0), (3, 3)]:
+            with self.subTest(raw=raw):
+                self.free = raw
+                schedule = await self.api.schedule("2026-12-31", "Минск", "Слоним")
+                self.assertEqual([trip.free_places for trip in schedule.trips], [expected])
+
+    async def test_schedule_rejects_invalid_free_places(self):
+        self.free = "unknown"
+        with self.assertRaises(ApiError):
+            await self.api.schedule("2026-12-31", "Минск", "Слоним")
+
     async def test_stations_use_date_and_recheck(self):
         schedule = await self.api.check_trip(self.j)
         self.assertEqual(schedule.stations_1[0].id, 9)

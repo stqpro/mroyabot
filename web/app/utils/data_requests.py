@@ -39,7 +39,8 @@ class Trip(BaseModel):
     id: int
     time: Time
     date: Day
-    free_places: int = Field(ge=0)
+    # prosta.by can report negative availability for fully booked trips.
+    free_places: Annotated[int, AfterValidator(lambda value: max(0, value))]
     car: dict | None = None
 
 
