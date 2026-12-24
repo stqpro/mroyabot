@@ -1,12 +1,27 @@
 # syntax=docker/dockerfile:1
+FROM python:3.13.18-slim AS runtime
 
-FROM python:3.10-slim
-
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DATABASE_PATH=/data/bot.db
 WORKDIR /app
+COPY web/requirements.txt .
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -f /run/secrets/proxy_ca ]; then export PIP_CERT=/run/secrets/proxy_ca; fi && \
+    python -m pip install --no-cache-dir --require-hashes -r requirements.txt && python -m pip check
 
-COPY ./web/requirements.txt requirements.txt
-RUN pip3 install -r requirements.txt
+RUN useradd --system --uid 10001 bot && mkdir /data && chown bot /data
+COPY web/app ./app
+COPY web/config/storage.py ./config/storage.py
+COPY web/bot.py .
+RUN chmod -R a+rX /app
+USER bot
 
-COPY ./web .
+ARG APP_VERSION=0.0.0-local
+ENV APP_VERSION=${APP_VERSION}
+LABEL org.opencontainers.image.version=${APP_VERSION}
 
-CMD [ "python3", "bot.py"]
+FROM runtime AS tests
+COPY --chown=bot web/tests ./tests
+CMD ["python", "-m", "unittest", "discover", "-v"]
+
+FROM runtime AS production
+CMD ["python", "bot.py"]

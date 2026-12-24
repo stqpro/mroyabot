@@ -1,134 +1,120 @@
-from aiogram import Dispatcher, types
-from aiogram.dispatcher import FSMContext
-from aiogram.utils.callback_data import CallbackData
+import logging
+from html import escape
 
-from ..handlers.trip_search import TripSearch, start_trip_search
-from ..handlers.cabinet import cabinet_start
-from ..utils.dbworker import get_user_trips, update_trip, get_stats, get_user_dates, delete_record
-from ..messages.formatter import parse_favourite, parse_favourite_date
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, ErrorEvent, Message
 
-unfollow_cb = CallbackData('unfollow', 'id', 'confirm')
+from .. import __version__
+from ..messages.formatter import button, inline, keyboard, route
+from ..utils import dbworker as db
+from ..utils.actions import Remove
+from ..utils.data_requests import ApiError
 
-
-async def reset_state(state: FSMContext):
-    user_data = await state.get_data()
-
-    for item in ['departure', 'destination', 'date', 'time', 'places', 'trip_id']:
-        user_data.pop(item, None)
-
-    await state.set_data(user_data)
+log = logging.getLogger(__name__)
 
 
-async def cmd_start(message: types.Message, state: FSMContext):
-    await reset_state(state)
-
-    buttons = [[types.KeyboardButton('Поиск рейсов')],
-               [types.KeyboardButton('Отслеживание'), types.KeyboardButton('Личный кабинет')],
-               [types.KeyboardButton('Информация о боте')]]
-
-    await TripSearch.main_menu.set()
-    await message.answer(text='Выбери нужный пункт меню.',
-                         reply_markup=types.ReplyKeyboardMarkup(buttons, resize_keyboard=True,
-                                                                input_field_placeholder='Главное меню'))
+async def reset(state: FSMContext):
+    token = (await state.get_data()).get("token")
+    await state.set_state(None)
+    await state.set_data({"token": token} if token else {})
 
 
-async def cmd_following(message: types.Message):
-    trips = get_user_trips(message.chat.id, active=True)
-    dates = get_user_dates(message.chat.id)
-
-    if len(dates) == 0 and len(trips) == 0:
-        await message.answer('Отслеживаемые рейсы и даты не найдены.')
-        return
-
-    if len(dates) > 0:
-        for d in dates:
-            keyboard = types.InlineKeyboardMarkup()
-            keyboard.add(types.InlineKeyboardButton('Удалить', callback_data=unfollow_cb.new(id=d.id, confirm='date')))
-            await message.answer(parse_favourite_date(d), reply_markup=keyboard)
-
-    if len(trips) > 0:
-        for t in trips:
-            keyboard = types.InlineKeyboardMarkup()
-            keyboard.add(types.InlineKeyboardButton('Удалить', callback_data=unfollow_cb.new(id=t.id, confirm='no')))
-            await message.answer(parse_favourite(t), reply_markup=keyboard)
-
-    return
+async def authorized(state):
+    token = (await state.get_data()).get("token")
+    if not token:
+        raise ApiError("Сначала авторизуйся в личном кабинете /account.")
+    return token
 
 
-async def main_menu_handler(message: types.Message, state: FSMContext):
-    if message.text.lower() == 'поиск рейсов':
-        await start_trip_search(message, state)
-
-    elif message.text.lower() == 'отслеживание':
-        await cmd_following(message)
-
-    elif message.text.lower() == 'личный кабинет':
-        await cabinet_start(message, state)
-
-    elif message.text.lower() == 'информация о боте':
-        keyboard = types.InlineKeyboardMarkup(row_width=2)
-        keyboard.add(types.InlineKeyboardButton('Вся информация',
-                                                url='https://telegra.ph/Vsya-informaciya-pro-MROYABOT-10-27'),
-                     types.InlineKeyboardButton('Блог разработки', url='tg://resolve?domain=mroyabotinfo'))
-        await message.answer("<b>MROYABOT</b> – это независимый чат-бот, который умеет оповещать об освободившихся "
-                             "местах на нужные маршрутки сервиса znami.by, а также позволяет производить "
-                             "бронирование и резервирование мест и управлять аккаунтом прямо из чата.",
-                             reply_markup=keyboard, disable_web_page_preview=True)
+async def start(message: Message, state: FSMContext):
+    await reset(state)
+    await message.answer(
+        "Выбери нужный пункт меню.",
+        reply_markup=keyboard(
+            "Поиск рейсов", "Отслеживание", "Личный кабинет", "Информация о боте"
+        ),
+    )
 
 
-async def callback_unfollow(query: types.CallbackQuery, callback_data: dict):
-    if callback_data['confirm'] == 'no':
-        keyboard = types.InlineKeyboardMarkup()
-        keyboard.row(
-            types.InlineKeyboardButton('Да', callback_data=unfollow_cb.new(id=callback_data['id'], confirm='yes')),
-            types.InlineKeyboardButton('Нет', callback_data=unfollow_cb.new(id=callback_data['id'], confirm='cancel'))
+async def version(message: Message):
+    await message.answer(f"MROYABOT {__version__}", parse_mode=None)
+
+
+async def info(message: Message):
+    await message.answer(
+        f"<b>MROYABOT {escape(__version__)}</b>\n"
+        "Бот ищет рейсы prosta.by, отслеживает места и помогает управлять заявками.\n"
+        "/find — поиск\n/following — подписки\n/account — личный кабинет\n/logout — выход\n"
+        "Время указано по Минску. Бот независим от перевозчика."
+    )
+
+
+async def following(message: Message):
+    await db.clear_expired()
+    items = await db.subscriptions(message.chat.id)
+    if not items:
+        await message.answer("Отслеживаемые рейсы и даты не найдены.")
+    for item in items:
+        title = f"Нужно мест — {item.places}" if item.time else "Ожидается открытие бронирования"
+        action = Remove(key=item.id, is_date=not item.time)
+        await message.answer(
+            f"{route(item.journey())}\n{title}", reply_markup=inline([button("Удалить", action)])
         )
 
-        await query.message.edit_text(f"{query.message.parse_entities()}\n\n"
-                                      f"<b>Ты точно хочешь удалить рейс из отслеживаемых?</b>", reply_markup=keyboard)
 
-    elif callback_data['confirm'] == 'yes':
-        update_trip(callback_data['id'], False)
-        await query.message.edit_text('Рейс удален из отслеживаемых.', reply_markup=None)
+async def confirm(query, data, label):
+    if data.step == "yes":
+        return True
+    if data.step == "ask":
+        row = [
+            button(f"Да, {label.lower()}", data.model_copy(update={"step": "yes"})),
+            button("Нет", data.model_copy(update={"step": "no"})),
+        ]
+    else:
+        row = [button(label, data.model_copy(update={"step": "ask"}))]
+    await query.message.edit_reply_markup(reply_markup=inline(row))
+    return False
 
-    elif callback_data['confirm'] == 'date':  # without confirmation
-        delete_record(callback_data['id'])
-        await query.message.edit_text('Дата удалена из отслеживаемых.', reply_markup=None)
 
-    elif callback_data['confirm'] == 'cancel':
-        keyboard = types.InlineKeyboardMarkup()
-        keyboard.row(
-            types.InlineKeyboardButton('Удалить', callback_data=unfollow_cb.new(id=callback_data['id'], confirm='no')))
-
-        await query.message.edit_text(query.message.parse_entities().split('\n\n<b>Ты')[0], reply_markup=keyboard)
-
+async def unfollow(query: CallbackQuery, callback_data: Remove):
     await query.answer()
+    if await confirm(query, callback_data, "Удалить"):
+        deleted = await db.remove(query.from_user.id, callback_data.key, callback_data.is_date)
+        await query.message.edit_text(
+            "Отслеживание удалено." if deleted else "Подписка уже недоступна."
+        )
 
 
-async def get_bot_stats(message: types.Message):
-    unique_users, active_followings = get_stats()
-    await message.answer(f"<b>Активных отслеживаний:</b> {active_followings}\n<b>Пользователей:</b> {unique_users}")
+async def stats(message: Message):
+    users, total = await db.stats()
+    await message.answer(f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}")
 
 
-async def default_handler(message: types.Message, state: FSMContext):
-    await message.answer('<b>Добро пожаловать в MROYABOT версии 3.1.3!</b> Переписанный с нуля, гораздо более быстрый, '
-                         'функциональный и красивый бот снова готов искать места в маршрутках на самое удобное для '
-                         'тебя время!\n\nПолное описание обновления можно прочитать в нашем '
-                         '<a href="tg://resolve?domain=mroyabotinfo">блоге</a>. Возвращаемся в главное меню.',
-                         disable_web_page_preview=True)
-    await cmd_start(message, state)
+async def stale(query: CallbackQuery):
+    await query.answer("Эта кнопка устарела. Начни заново с /start.", show_alert=True)
 
 
-def register_handlers_common(dp: Dispatcher):
-    dp.register_message_handler(cmd_start, commands="start", state="*")
-    dp.register_message_handler(cmd_following, commands="following", state="*")
-    dp.register_message_handler(main_menu_handler, state=TripSearch.main_menu.state)
-    dp.register_callback_query_handler(callback_unfollow, unfollow_cb.filter(), state="*")
+async def error(event: ErrorEvent):
+    exc = event.exception
+    if isinstance(exc, ApiError):
+        text = str(exc)
+    else:
+        log.error("Update failed (%s)", type(exc).__name__)
+        text = "Не удалось выполнить действие. Проверь /account или вернись в /start."
+    query = event.update.callback_query
+    message = query.message if query else event.update.message
+    if isinstance(message, Message) and message.chat.type == "private":
+        await message.answer(text, parse_mode=None)
+    return True
 
 
-def register_stats_handler(dp: Dispatcher, admin_id):
-    dp.register_message_handler(get_bot_stats, lambda msg: msg.chat.id == admin_id, commands="stats", state="*")
-
-
-def register_default_handler(dp: Dispatcher):
-    dp.register_message_handler(default_handler, content_types=types.ContentTypes.TEXT, state="*")
+def register(router: Router, admin_id: int):
+    router.message.register(start, Command("start"))
+    router.message.register(version, Command("version"))
+    router.message.register(info, F.text == "Информация о боте")
+    router.message.register(following, Command("following"))
+    router.message.register(following, F.text == "Отслеживание")
+    router.message.register(stats, Command("stats"), F.from_user.id == admin_id)
+    router.callback_query.register(unfollow, Remove.filter())
