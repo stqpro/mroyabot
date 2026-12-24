@@ -12,26 +12,43 @@ Telegram-бот для поиска междугородних рейсов pros
 | `/version` | Версия запущенного экземпляра |
 | `/stats` | Число пользователей с подписками и отслеживаемых рейсов для администратора |
 
-## Запуск с Docker Compose
+## Запуск на сервере из приватного GHCR
 
-Нужны Docker с Compose v2, токен от BotFather и числовой Telegram ID администратора. Бот получает обновления через long polling. Используйте один экземпляр на токен, без активного webhook.
+Нужны Docker с Compose v2 на Linux amd64, токен от BotFather и числовой Telegram ID администратора. Бот получает обновления через long polling. Используйте один экземпляр на токен, без активного webhook.
 
-1. Скопируйте `.env.example` в `.env` и заполните `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_ID`. Файл остаётся вне Git. Переменные окружения оболочки имеют приоритет над `.env`.
-2. Выполните в корне проекта
+1. Владельцу пакета доступ уже предоставлен. Для отдельной учётной записи сервера откройте [пакет mroyabot](https://github.com/users/stqpro/packages/container/package/mroyabot) → **Package settings** и выдайте ей право **Read**. Оставьте видимость **Private**. В этой учётной записи создайте [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages) только с правом `read:packages`.
+2. Войдите в GHCR от имени того же системного пользователя, который запускает Compose. Замените `GITHUB_LOGIN` логином владельца токена. Введите токен в приглашении для пароля.
 
    ```sh
-   docker compose config --quiet
-   docker compose up -d --build
-   docker compose logs -f web
+   docker login ghcr.io -u GITHUB_LOGIN
    ```
 
-3. Отправьте боту `/start` и `/find`. Чтобы проверить уведомления, выберите время с недостаточным количеством мест и откройте `/following`.
+   Для сохранения токена используйте Docker credential store или ограничьте доступ к `~/.docker/config.json`. Не записывайте токен GHCR в `.env`.
+3. Поместите `docker-compose.yml` в каталог проекта. Для новой установки скопируйте `.env.example` в `.env` и заполните `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_ID`. При обновлении сохраните каталог и существующий `.env`, чтобы Compose использовал прежние тома. Удалите старую настройку `APP_VERSION`. Версия уже встроена в образ.
+4. Выберите в `.env` одну настройку `MROYABOT_TAG`. До первого релиза с GHCR используйте **`MROYABOT_TAG=dev`**. Прежний релиз `v4.0.0` вышел до подключения реестра.
+
+   | Значение | Какой образ скачает Compose |
+   |---|---|
+   | `dev` | Последняя успешная сборка `feature/modernize-bot` |
+   | `latest` (по умолчанию) | Последний стабильный релиз из `master`, выпущенный с GHCR |
+   | Номер без `v`, например `4.1.0` | Конкретная опубликованная версия |
+
+5. Для запуска и последующих обновлений выполните в этом каталоге
+
+   ```sh
+   docker compose config --quiet &&
+   docker compose pull &&
+   docker compose up -d --no-build
+   docker compose logs --tail=30 web
+   ```
+
+   Проверьте версию командой `/version` в Telegram. Для проверки поиска отправьте `/find`. Переменные окружения оболочки имеют приоритет над `.env`.
 
 При первом старте бот создаёт таблицу подписок в `/data/bot.db`. Compose хранит SQLite в томе `bot-data` и Redis в `redis-data`. Файлы БД, журналов и `bot.ini` подготавливать не нужно. Redis доступен только во внутренней сети. Журнал пишется в стандартный поток. Остановка с сохранением томов — `docker compose down`.
 
 ## Версии и релизы
 
-GitHub Actions вычисляет версию перед сборкой Docker. Первый успешный запуск на `master` после внедрения версионирования выпускает `v4.0.0`. Далее semantic-release анализирует коммиты после последнего стабильного тега. При нескольких изменениях выбирается самое существенное.
+GitHub Actions вычисляет версию перед сборкой Docker. Первый стабильный тег — `v4.0.0`. Теперь semantic-release анализирует коммиты после последнего стабильного тега. При нескольких изменениях выбирается самое существенное.
 
 | Коммиты после `v4.0.0` | Следующая версия |
 |---|---|
@@ -42,19 +59,19 @@ GitHub Actions вычисляет версию перед сборкой Docker.
 
 Для веток разработки и pull request используется суффикс `-dev.<номер запуска>`, например `4.0.0-dev.15`. Повторный запуск того же задания сохраняет номер запуска. При squash-слиянии укажите тип изменения в заголовке итогового коммита.
 
-Только после успешных проверок на `master` создаются тег `vX.Y.Z` и GitHub Release с описанием изменений. Задание публикации использует встроенный `GITHUB_TOKEN` с правом `contents: write`. Правила репозитория должны разрешать создание тегов. Обновление работающего бота выполняется отдельно.
+GitHub Actions публикует проверенный образ в `ghcr.io/stqpro/mroyabot` через встроенный `GITHUB_TOKEN` с правом `packages: write`. При первой публикации workflow создаёт пустой служебный образ `bootstrap` без файлов проекта. Перед отправкой кода он запрашивает видимость пакета через API GitHub и продолжает только при `private`. Для pull request и остальных веток доступны только проверки. Архивы образа в Actions больше не загружаются.
 
-После push готовый образ можно скачать в разделе **Actions → Проверка и выпуск бота → Artifacts**. Распакуйте ZIP, поместите файл `.tar.gz` рядом с `docker-compose.yml` и укажите номер скачанной сборки. Например, для версии `4.0.0-dev.15` выполните
-
-```sh
-export APP_VERSION=4.0.0-dev.15
-docker load -i "mroyabot-$APP_VERSION.tar.gz"
-docker compose up -d --no-build
-```
+В `master` при наличии релиза сначала публикуется образ с номером версии. Затем semantic-release создаёт тег `vX.Y.Z` и GitHub Release с описанием изменений. Заданию релиза нужно право `contents: write`, а правила репозитория должны разрешать создание тегов. После проверки тега, релиза и метаданных образа workflow обновляет `latest`. Обновление работающего бота выполняется отдельно.
 
 У локальных сборок без `APP_VERSION` версия `0.0.0-local`. Бот показывает её по команде `/version`, в разделе «Информация о боте» и в журнале при запуске. Для проверки правил версионирования нужны Node.js 26.13+ и Git. Команда `cd .github/release && npm ci --ignore-scripts && npm test` использует временные локальные репозитории.
 
 ## Локальная разработка
+
+Для сборки из исходников без доступа к GHCR заполните `.env` и подключите дополнительный файл Compose. Используйте отдельный токен для разработки, если сервер уже запущен.
+
+```sh
+docker compose -f docker-compose.yml -f compose.build.yml up -d --build
+```
 
 Нужны Python 3.13 и Redis. Из корня репозитория в оболочке с заданными `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_ID` выполните
 
@@ -76,7 +93,7 @@ python web/bot.py
 ```sh
 (
   export TELEGRAM_BOT_TOKEN=1234:test TELEGRAM_ADMIN_ID=42
-  export COMPOSE_FILE=docker-compose.yml:compose.test.yml COMPOSE_PROJECT_NAME=mroyabot-tests
+  export COMPOSE_FILE=docker-compose.yml:compose.build.yml:compose.test.yml COMPOSE_PROJECT_NAME=mroyabot-tests
   docker compose build tests
   docker compose run --rm tests
   docker compose down

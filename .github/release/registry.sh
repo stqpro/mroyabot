@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=ghcr.io/stqpro/mroyabot
+package=users/stqpro/packages/container/mroyabot
+repo=repos/stqpro/mroyabot
+
+[[ "$GITHUB_REPOSITORY" == stqpro/mroyabot && "$GITHUB_EVENT_NAME" == push ]]
+case "$GITHUB_REF:$1" in
+  refs/heads/master:version|refs/heads/master:latest)
+    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+  refs/heads/feature/modernize-bot:version)
+    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]] ;;
+  *) exit 1 ;;
+esac
+
+head_sha=$(gh api "$repo/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+  echo "Skipping superseded build."
+  exit 0
+fi
+
+# Use an isolated login. Never copy credentials into the build context.
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+# A 404 can also mean that an existing package is inaccessible.
+# Only an empty image may be sent before we confirm private visibility.
+for attempt in {1..10}; do
+  if metadata=$(gh api "$package"); then
+    break
+  fi
+  if [[ "$1" != version ]] || ! jq -e '.status == "404"' <<< "$metadata" >/dev/null; then
+    echo "::error::Cannot verify GHCR access."
+    exit 1
+  fi
+  if [[ "$attempt" == 1 ]]; then
+    printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/stqpro/mroyabot"\n' |
+      docker build -t "$image:bootstrap" -
+    docker push "$image:bootstrap"
+  fi
+  sleep 3
+done
+visibility=$(jq -r 'select(.name == "mroyabot") | .visibility' <<< "$metadata")
+if [[ "$visibility" != private ]]; then
+  echo "::error::GHCR package must be private."
+  exit 1
+fi
+echo "Verified private visibility for $image."
+
+push_tag() {
+  docker tag "$source_image" "$image:$1"
+  docker push "$image:$1"
+  echo "Published \`$image:$1\` (private)" >> "$GITHUB_STEP_SUMMARY"
+}
+
+if [[ "$1" == latest ]]; then
+  release_sha=$(gh api "$repo/commits/v$APP_VERSION" --jq .sha)
+  [[ "$release_sha" == "$GITHUB_SHA" ]]
+  gh api "$repo/releases/tags/v$APP_VERSION" --jq .tag_name | grep -Fx "v$APP_VERSION"
+  source_image="$image:$APP_VERSION"
+  docker pull "$source_image"
+  docker image inspect "$source_image" | jq -e '
+    .[0].Config.Labels | .["org.opencontainers.image.revision"] == env.GITHUB_SHA
+    and .["org.opencontainers.image.version"] == env.APP_VERSION'
+  push_tag latest
+else
+  source_image="mroyabot:$APP_VERSION"
+  push_tag "$APP_VERSION"
+  if [[ "$GITHUB_REF" == refs/heads/feature/modernize-bot ]]; then
+    push_tag dev
+  fi
+fi
