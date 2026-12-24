@@ -55,7 +55,7 @@ jobs:
       - name: Проверка конфигурации сервера и сборки
         run: |
           docker compose -f docker-compose.yml config --format json | jq -e '
-            .services.web | .image == "ghcr.io/stqpro/mroyabot:latest"
+            .services.web | .image == "ghcr.io/stqpro/mroyabot-runtime:latest"
             and .build == null and .environment.APP_VERSION == null'
           docker compose config --quiet
       - run: docker compose build web tests

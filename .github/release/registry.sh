@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=ghcr.io/stqpro/mroyabot
-package=users/stqpro/packages/container/mroyabot
+image=ghcr.io/stqpro/mroyabot-runtime
+package=users/stqpro/packages/container/mroyabot-runtime
 repo=repos/stqpro/mroyabot
 
 [[ "$GITHUB_REPOSITORY" == stqpro/mroyabot && "$GITHUB_EVENT_NAME" == push ]]
@@ -37,18 +37,25 @@ for attempt in {1..10}; do
     exit 1
   fi
   if [[ "$attempt" == 1 ]]; then
-    printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/stqpro/mroyabot"\n' |
+    printf 'FROM scratch\nLABEL org.opencontainers.image.description="Empty registry initialization image"\n' |
       docker build -t "$image:bootstrap" -
     docker push "$image:bootstrap"
   fi
   sleep 3
 done
-visibility=$(jq -r 'select(.name == "mroyabot") | .visibility' <<< "$metadata")
+visibility=$(jq -r 'select(.name == "mroyabot-runtime") | .visibility' <<< "$metadata")
 if [[ "$visibility" != private ]]; then
-  echo "::error::GHCR package must be private."
+  echo "::error::GHCR package must be private. Got ${visibility:-unknown}."
   exit 1
 fi
-echo "Verified private visibility for $image."
+# Independently check the registry without the runner's credentials.
+status=$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+  "https://ghcr.io/token?service=ghcr.io&scope=repository:${image#ghcr.io/}:pull")
+if [[ "$status" != 403 && "$status" != 401 ]]; then
+  echo "::error::Cannot confirm anonymous pull is denied (HTTP $status)."
+  exit 1
+fi
+echo "Verified private visibility for $image. Anonymous pull denied (HTTP $status)."
 
 push_tag() {
   docker tag "$source_image" "$image:$1"

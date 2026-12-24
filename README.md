@@ -16,7 +16,7 @@ Telegram-бот для поиска междугородних рейсов pros
 
 Нужны Docker с Compose v2 на Linux amd64, токен от BotFather и числовой Telegram ID администратора. Бот получает обновления через long polling. Используйте один экземпляр на токен, без активного webhook.
 
-1. Владельцу пакета доступ уже предоставлен. Для отдельной учётной записи сервера откройте [пакет mroyabot](https://github.com/users/stqpro/packages/container/package/mroyabot) → **Package settings** и выдайте ей право **Read**. Оставьте видимость **Private**. В этой учётной записи создайте [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages) только с правом `read:packages`.
+1. Владельцу пакета доступ уже предоставлен. Для отдельной учётной записи сервера откройте [пакет mroyabot-runtime](https://github.com/users/stqpro/packages/container/package/mroyabot-runtime) → **Package settings** и выдайте ей право **Read**. Оставьте видимость **Private**. В этой учётной записи создайте [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages) только с правом `read:packages`.
 2. Войдите в GHCR от имени того же системного пользователя, который запускает Compose. Замените `GITHUB_LOGIN` логином владельца токена. Введите токен в приглашении для пароля.
 
    ```sh
@@ -59,7 +59,7 @@ GitHub Actions вычисляет версию перед сборкой Docker.
 
 Для веток разработки и pull request используется суффикс `-dev.<номер запуска>`, например `4.0.0-dev.15`. Повторный запуск того же задания сохраняет номер запуска. При squash-слиянии укажите тип изменения в заголовке итогового коммита.
 
-GitHub Actions публикует проверенный образ в `ghcr.io/stqpro/mroyabot` через встроенный `GITHUB_TOKEN` с правом `packages: write`. При первой публикации workflow создаёт пустой служебный образ `bootstrap` без файлов проекта. Перед отправкой кода он запрашивает видимость пакета через API GitHub и продолжает только при `private`. Для pull request и остальных веток доступны только проверки. Архивы образа в Actions больше не загружаются.
+GitHub Actions публикует проверенный образ в `ghcr.io/stqpro/mroyabot-runtime` через встроенный `GITHUB_TOKEN` с правом `packages: write`. При первой публикации workflow создаёт пустой служебный образ `bootstrap` без файлов проекта. Перед отправкой кода он запрашивает видимость пакета через API GitHub и продолжает только при `private`. Для pull request и остальных веток доступны только проверки. Архивы образа в Actions больше не загружаются.
 
 В `master` при наличии релиза сначала публикуется образ с номером версии. Затем semantic-release создаёт тег `vX.Y.Z` и GitHub Release с описанием изменений. Заданию релиза нужно право `contents: write`, а правила репозитория должны разрешать создание тегов. После проверки тега, релиза и метаданных образа workflow обновляет `latest`. Обновление работающего бота выполняется отдельно.
 

@@ -11,7 +11,7 @@ services:
     restart: unless-stopped
     networks: [backend]
   web:
-    image: ghcr.io/stqpro/mroyabot:${MROYABOT_TAG:-latest}
+    image: ghcr.io/stqpro/mroyabot-runtime:${MROYABOT_TAG:-latest}
     stop_grace_period: 40s
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN}

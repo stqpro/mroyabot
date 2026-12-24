@@ -18,7 +18,7 @@ gh() {
         echo '{"status":"404"}'
         return 1
       fi
-      echo "{\"name\":\"mroyabot\",\"visibility\":\"${visibility/missing/private}\"}" ;;
+      echo "{\"name\":\"mroyabot-runtime\",\"visibility\":\"${visibility/missing/private}\"}" ;;
     *) return 1 ;;
   esac
 }
@@ -32,19 +32,22 @@ docker() {
     *) return 1 ;;
   esac
 }
-export -f gh docker
+curl() { echo "${anonymous_status:-403}"; }
+export -f gh docker curl
 
 registry=.github/release/registry.sh
 for visibility in public internal unknown; do
   if bash "$registry" version >/dev/null; then exit 1; fi
   [[ ! -s "$pushes" ]]
 done
-visibility=missing bash "$registry" version
+if visibility=private anonymous_status=200 bash "$registry" version >/dev/null; then exit 1; fi
+[[ ! -s "$pushes" ]]
+visibility=missing bash "$registry" version >/dev/null
 [[ $(paste -sd, "$pushes") == bootstrap,4.1.0-dev.7,dev ]]
 : > "$pushes"
 export GITHUB_REF_NAME=master GITHUB_REF=refs/heads/master APP_VERSION=4.1.0 visibility=private
 if GITHUB_EVENT_NAME=pull_request bash "$registry" version; then exit 1; fi
-bash "$registry" version
+bash "$registry" version >/dev/null
 [[ $(cat "$pushes") == 4.1.0 ]]
-bash "$registry" latest
+bash "$registry" latest >/dev/null
 [[ $(paste -sd, "$pushes") == 4.1.0,latest ]]
