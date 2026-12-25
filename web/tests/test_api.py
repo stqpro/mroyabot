@@ -5,7 +5,14 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from app.utils.data_requests import ApiError, Journey, Prosta, UncertainResult
+from app.utils.data_requests import (
+    ApiError,
+    BookingDetails,
+    Journey,
+    Prosta,
+    Station,
+    UncertainResult,
+)
 
 
 class ApiTests(IsolatedAsyncioTestCase):
@@ -79,6 +86,21 @@ class ApiTests(IsolatedAsyncioTestCase):
         path, _, body = self.requests[-1]
         self.assertEqual(path, "/api/ticket.create")
         self.assertEqual((body["station_id"], body["places"], body["trip_id"]), (9, 2, 52))
+
+    async def test_changed_confirmation_details_prevent_booking(self):
+        reviewed = BookingDetails(fio="Иванов", vehicle="", stations=[Station(id=9, name="Вокзал")])
+        for changed in (
+            {"fio": "Петров"},
+            {"vehicle": "Sprinter"},
+            {"stations": [Station(id=9, name="Площадь")]},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ApiError):
+                await self.api.create(
+                    "dummy", self.j, 9, reviewed=reviewed.model_copy(update=changed)
+                )
+        self.assertFalse(any(path.endswith(".create") for path, _, _ in self.requests))
+        await self.api.create("dummy", self.j, 9, reviewed=reviewed)
+        self.assertEqual(self.requests[-1][0], "/api/ticket.create")
 
     async def test_changed_schedule_prevents_booking(self):
         self.station = 55

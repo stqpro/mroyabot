@@ -12,6 +12,7 @@ import aiohttp
 import uvicorn
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
+from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -24,11 +25,24 @@ from app.messages.formatter import trip_buttons, trip_card
 from app.utils import dbworker as db
 from app.utils.actions import Actions
 from app.utils.config_reader import ConfigurationError, load_config
-from app.utils.data_requests import ApiError, Journey, Prosta
+from app.utils.data_requests import (
+    AccessDenied,
+    ApiError,
+    Journey,
+    Prosta,
+    UncertainResult,
+)
 from app.utils.date_strings import now
+from app.web_account import Form, account_router
 from config.storage import create_storage
 
 DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+class RouteChange(Form):
+    departure: str
+    destination: str
+    favorite: bool | None = None
 
 
 class Selection(Journey):
@@ -49,7 +63,7 @@ def telegram_user(token: str, authorization: str) -> int:
     raise HTTPException(401, "Откройте приложение заново через меню бота.")
 
 
-def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
+def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, dist: Path = DIST):
     app = FastAPI(openapi_url=None)
     routes = {}
     refresh_at = 0
@@ -75,11 +89,30 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
 
     @app.exception_handler(ApiError)
     async def upstream_error(request, exc):
+        if request.url.path == "/api/auth/verify":
+            return JSONResponse(
+                {"detail": "Не удалось войти. Проверьте код или запросите новый через минуту."},
+                status_code=502,
+            )
+        if isinstance(exc, AccessDenied):
+            return JSONResponse(
+                {"detail": "Выйдите из профиля и войдите повторно."}, status_code=403
+            )
+        if isinstance(exc, UncertainResult):
+            return JSONResponse({"detail": str(exc), "uncertain": True}, status_code=502)
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, exc):
-        return JSONResponse({"detail": "Проверьте параметры поездки."}, status_code=422)
+        messages = {
+            "/api/auth/sms": "Введите номер в международном формате, например +375291234567.",
+            "/api/auth/verify": "Введите от 3 до 10 цифр из SMS.",
+            "/api/profile": "Укажите фамилию кириллицей. Допустимы пробел и дефис.",
+        }
+        return JSONResponse(
+            {"detail": messages.get(request.url.path, "Проверьте параметры поездки.")},
+            status_code=422,
+        )
 
     async def directions():
         nonlocal routes, refresh_at
@@ -88,7 +121,8 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
             refresh_at = time.monotonic() + 300
         return list(routes.values())
 
-    async def schedule(departure: str, destination: str, date: Date):
+    async def schedule(departure: str, destination: str, date: str):
+        date = Date.fromisoformat(date)
         if not 0 <= (date - now().date()).days <= 30:
             raise HTTPException(422, "Выберите дату в пределах ближайших 30 дней.")
         if (departure, destination) not in await directions():
@@ -98,16 +132,31 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
     @app.get("/api/routes")
     async def get_routes(uid: UserID):
         today = now().date()
+        routes = await directions()
+        lists = await db.route_lists(uid)
         return {
-            "routes": await directions(),
+            "routes": routes,
+            **{name: [pair for pair in pairs if pair in routes] for name, pairs in lists.items()},
             "today": today,
             "last_day": today + timedelta(days=30),
             "version": __version__,
         }
 
+    @app.post("/api/routes")
+    async def save_route(uid: UserID, change: RouteChange):
+        if (change.departure, change.destination) not in await directions():
+            raise HTTPException(422, "Выберите маршрут из списка.")
+        await db.update_route(uid, change.departure, change.destination, change.favorite)
+        return await db.route_lists(uid)
+
+    @app.delete("/api/routes/history")
+    async def forget_routes(uid: UserID):
+        await db.clear_history(uid)
+        return await db.route_lists(uid)
+
     @app.get("/api/trips")
     async def trips(uid: UserID, departure: str, destination: str, date: Date):
-        result = await schedule(departure, destination, date)
+        result = await schedule(departure, destination, date.isoformat())
         return {
             "trips": [
                 {
@@ -140,7 +189,7 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
 
     async def current_trip(journey: Selection):
         day = Date.fromisoformat(journey.date)
-        result = await schedule(journey.departure, journey.destination, day)
+        result = await schedule(journey.departure, journey.destination, journey.date)
         if not journey.time and journey.trip_id is None and not result.trips and day > now().date():
             return None
         for trip in result.upcoming():
@@ -186,6 +235,7 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
             raise HTTPException(502, "Не удалось подтвердить отправку. Проверьте чат.") from None
         return {"message": "Рейс отправлен в чат."}
 
+    app.include_router(account_router(bot, api, actions, storage, user, schedule))
     app.mount("/", StaticFiles(directory=dist, html=True))
     return app
 
@@ -202,7 +252,7 @@ async def main():
             Bot(config.token) as bot,
             aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
         ):
-            app = create_app(bot, Prosta(http), Actions(storage.redis, bot.id))
+            app = create_app(bot, Prosta(http), Actions(storage.redis, bot.id), storage)
             server = uvicorn.Server(
                 uvicorn.Config(
                     app, host="0.0.0.0", port=8080, access_log=False, proxy_headers=False

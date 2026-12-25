@@ -13,35 +13,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { request, tg, type Directory, type Journey, type Subscription, type Trip } from './api'
+import {
+  request,
+  tg,
+  type Directory,
+  type Journey,
+  type Subscription,
+  type Trip,
+  type TicketMode,
+} from './api'
 
-export function dayLabel(
-  day: string,
-  opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' },
-) {
-  return new Date(day).toLocaleDateString('ru-RU', { ...opts, timeZone: 'UTC' })
-}
-
-function shift(day: string, offset: number) {
-  return new Date(Date.parse(day) + offset * 86400000).toISOString().slice(0, 10)
-}
-
-export function seats(n: number) {
-  if (n === 0) return 'Нет мест'
-  const unit = n % 10
-  return (
-    n +
-    ' ' +
-    (n % 100 >= 11 && n % 100 <= 14
-      ? 'мест'
-      : unit === 1
-        ? 'место'
-        : unit >= 2 && unit <= 4
-          ? 'места'
-          : 'мест')
-  )
-}
-
+import { dayLabel, shift, seats } from './dates'
+import { Account } from './account'
 function City({
   title,
   value,
@@ -73,10 +56,12 @@ function City({
 }
 
 export function SearchPanel({
+  children,
   directory,
   journey,
   change,
 }: {
+  children: ReactNode
   directory: Directory
   journey: Journey
   change: (j: Journey) => void
@@ -86,7 +71,9 @@ export function SearchPanel({
   const cities = [...new Set(routes.map(([a]) => a))]
   const destinations = (city: string) => routes.filter(([a]) => a === city).map(([, b]) => b)
   const reverse = destinations(destination).includes(departure)
-  const [start, setStart] = useState(today)
+  const calendarStart = (day: string) =>
+    day < shift(today, 5) ? today : day > shift(last_day, -4) ? shift(last_day, -4) : day
+  const [start, setStart] = useState(() => calendarStart(date))
   return (
     <section className="panel" aria-label="Поиск рейсов">
       <div className="cities">
@@ -153,14 +140,13 @@ export function SearchPanel({
             onChange={(e) => {
               const day = e.target.value
               if (day < today || day > last_day) return
-              setStart(
-                day < shift(today, 5) ? today : day > shift(last_day, -4) ? shift(last_day, -4) : day,
-              )
+              setStart(calendarStart(day))
               change({ ...journey, date: day })
             }}
           />
         </label>
       </div>
+      {children}
     </section>
   )
 }
@@ -168,21 +154,27 @@ export function SearchPanel({
 export type Choice =
   | { kind: 'remove'; item: Subscription }
   | { kind: 'follow-date'; item: Journey }
-  | { kind: 'trip'; item: Journey; trip: Trip; watching?: number }
+  | { kind: 'trip'; item: Journey; trip: Trip; watching?: number; minimum: number }
 
 export function Details({
   choice,
   close,
   refresh,
+  openTrips,
 }: {
   choice: Choice
   close: () => void
   refresh: () => void
+  openTrips: (m: TicketMode) => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [places, setPlaces] = useState(choice.kind === 'trip' ? (choice.watching ?? 1) : 1)
+  const [places, setPlaces] = useState(
+    choice.kind === 'trip' ? Math.max(choice.watching ?? 1, choice.minimum) : 1,
+  )
+  const [completed, setCompleted] = useState(false)
+  const [checkout, setCheckout] = useState(false)
   const [message, setMessage] = useState('')
   const { item } = choice
   const trip = choice.kind === 'trip' ? choice.trip : null
@@ -256,6 +248,26 @@ export function Details({
               {chat ? 'Вернуться в чат' : 'Готово'}
             </button>
           </>
+        ) : checkout && trip ? (
+          <div className="checkout stack">
+            <Account needsName>
+              <Checkout
+                journey={item}
+                trip={trip}
+                places={places}
+                finished={() => setCompleted(true)}
+                busy={busy}
+                setBusy={setBusy}
+                refresh={refresh}
+                openTrips={openTrips}
+              />
+            </Account>
+            {!completed && (
+              <button disabled={busy} className="link" onClick={() => setCheckout(false)}>
+                К выбору мест
+              </button>
+            )}
+          </div>
         ) : (
           <>
             {trip && (
@@ -287,9 +299,9 @@ export function Details({
               {remove
                 ? 'Перестать получать уведомления по этой подписке?'
                 : chat
-                  ? 'Бот пришлёт рейс в чат. Там можно выбрать места и оформить бронь.'
+                  ? trip.vehicle || 'На следующем шаге выберите остановку посадки.'
                   : trip
-                    ? 'Бот напишет в чат, когда на это время появится достаточно мест.'
+                    ? 'Получите уведомление о свободных местах или подайте заявку в резерв у перевозчика.'
                     : 'Бот напишет в чат, когда откроется бронирование на эту дату.'}
             </p>
             {error && (
@@ -297,8 +309,13 @@ export function Details({
                 {error}
               </p>
             )}
+            {trip && (
+              <button className="action primary" disabled={busy} onClick={() => setCheckout(true)}>
+                {chat ? 'Забронировать' : 'Встать в резерв'}
+              </button>
+            )}
             <button
-              className={'action primary' + (remove ? ' danger' : '')}
+              className={trip ? 'link secondary' : 'action primary' + (remove ? ' danger' : '')}
               disabled={busy}
               onClick={submit}
             >
@@ -315,5 +332,123 @@ export function Details({
         )}
       </div>
     </dialog>
+  )
+}
+
+type Preview = { ref: string; fio: string; vehicle: string; stations: { id: number; name: string }[] }
+
+function Checkout({
+  journey,
+  trip,
+  places,
+  finished,
+  busy,
+  setBusy,
+  refresh,
+  openTrips,
+}: {
+  journey: Journey
+  trip: Trip
+  places: number
+  finished: () => void
+  busy: boolean
+  setBusy: (v: boolean) => void
+  refresh: () => void
+  openTrips: (m: TicketMode) => void
+}) {
+  const reserve = trip.free_places < places
+  const mode = reserve ? 'reserve' : 'booking'
+  const [preview, setPreview] = useState<Preview>()
+  const [station, setStation] = useState('')
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  useEffect(() => {
+    let active = true
+    request<Preview>('orders/preview', 'POST', {
+      ...journey,
+      time: trip.time,
+      trip_id: trip.id,
+      places,
+      mode,
+    })
+      .then((data) => {
+        if (active) setPreview(data)
+      })
+      .catch((e) => {
+        if (active) {
+          setError(e.message)
+          refresh()
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [journey, trip, places, mode])
+  async function submit() {
+    if (!preview || busy || (!reserve && !station)) return
+    setBusy(true)
+    try {
+      const data = await request<{ message: string }>('orders/confirm', 'POST', {
+        ref: preview.ref,
+        station_id: reserve ? null : Number(station),
+      })
+      finished()
+      setMessage(data.message)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+      refresh()
+    }
+  }
+  if (message || error)
+    return (
+      <>
+        {error ? (
+          <span className="error" role="alert">
+            {error}
+          </span>
+        ) : (
+          <div className="success">
+            <Check />
+            {message}
+          </div>
+        )}
+        <button className="action primary" onClick={() => openTrips(mode)}>
+          Мои поездки
+        </button>
+      </>
+    )
+  if (!preview) return <small role="status">Проверяем рейс…</small>
+  return (
+    <>
+      <h3>{reserve ? 'Заявка в резерв' : 'Проверьте бронь'}</h3>
+      <div className="summary">
+        <strong>
+          {preview.fio} · {seats(places)}
+        </strong>
+        {preview.vehicle && <small>{preview.vehicle}</small>}
+      </div>
+      {reserve ? (
+        <small>Заявка в резерв не гарантирует места. Проверяйте её статус в разделе «Поездки».</small>
+      ) : (
+        <label>
+          Остановка посадки
+          <select value={station} disabled={busy} onChange={(e) => setStation(e.target.value)}>
+            <option value="" disabled>
+              Выберите остановку
+            </option>
+            {preview.stations.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button className="action primary" disabled={busy || (!reserve && !station)} onClick={submit}>
+        {busy ? 'Отправляем…' : reserve ? 'Подтвердить резерв' : 'Подтвердить бронь'}
+      </button>
+    </>
   )
 }

@@ -154,7 +154,7 @@ async def choose(
     token = await authorized(state)
     if choice.action == "reserve":
         async with actions.once(uid, f"reserve:{choice.ref}"):
-            await api.create(token, journey)
+            await actions.create_order(api, uid, token, journey)
         await query.message.answer("Резервирование создано. Проверь заявку в /account.")
     elif choice.action == "book":
         schedule = await api.check_trip(journey)
@@ -188,7 +188,7 @@ async def station_chosen(message: Message, state: FSMContext, api: Prosta, actio
         raise ApiError("Выбери остановку из списка.")
     try:
         async with actions.once(message.chat.id, f"book:{data['ref']}"):
-            await api.create(token, journey, station_id)
+            await actions.create_order(api, message.chat.id, token, journey, station_id)
     except UncertainResult:
         await reset(state)
         raise
