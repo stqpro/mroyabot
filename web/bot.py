@@ -94,7 +94,7 @@ def dispatcher(admin_id, storage, api, actions, webapp_url=None):
     return dp
 
 
-def scheduler_for(bot, api, actions):
+def scheduler_for(bot, api, actions, webapp_url=None):
     scheduler = AsyncIOScheduler(
         timezone=MINSK,
         job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 60},
@@ -114,7 +114,9 @@ def scheduler_for(bot, api, actions):
 
     start = datetime.now(MINSK) + timedelta(seconds=2)
     scheduler.add_job(check_routes, "interval", minutes=3, next_run_time=start)
-    scheduler.add_job(deliver, "interval", args=(bot, actions), seconds=20, next_run_time=start)
+    scheduler.add_job(
+        deliver, "interval", args=(bot, actions, webapp_url), seconds=20, next_run_time=start
+    )
     return scheduler
 
 
@@ -133,7 +135,7 @@ async def main():
             actions = Actions(storage.redis, bot.id)
             dp = dispatcher(config.admin_id, storage, api, actions, config.webapp_url)
             await bot.set_my_commands(COMMANDS)
-            scheduler = scheduler_for(bot, api, actions)
+            scheduler = scheduler_for(bot, api, actions, config.webapp_url)
             scheduler.start()
             try:
                 await dp.start_polling(

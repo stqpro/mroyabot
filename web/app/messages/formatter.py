@@ -6,6 +6,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 
 from ..utils.actions import Choice
@@ -81,13 +82,20 @@ def trip_buttons(ref, free):
     return inline(*rows)
 
 
-def notification(j: Journey, ref: str):
+def notification(j: Journey, ref: str, webapp_url: str | None = None):
+    rows = []
+    if webapp_url:
+        # Keep itinerary and credentials out of the URL. The API resolves this
+        # short-lived reference only for the signed Telegram recipient.
+        url = webapp_url.rstrip("/") + "/?trip=" + ref
+        label = "Открыть рейс" if j.time else "Открыть расписание"
+        rows.append([InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))])
     if not j.time:
-        return f"Открыто бронирование\n{route(j)}", None
-    return (
-        f"Появились места\n{route(j)}\nНужно мест — {j.places}",
-        inline(
+        return f"Открыто бронирование\n{route(j)}", inline(*rows) if rows else None
+    rows.extend(
+        [
             [button("Забронировать", Choice(ref=ref, action="book", places=j.places))],
             [button("Продолжить отслеживание", Choice(ref=ref, action="follow", places=j.places))],
-        ),
+        ]
     )
+    return f"Появились места\n{route(j)}\nНужно мест — {j.places}", inline(*rows)

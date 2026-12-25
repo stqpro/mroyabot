@@ -1,8 +1,18 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowRight, BusFront, LogOut, Phone, RefreshCw, TicketCheck, UserRound } from 'lucide-react'
+import {
+  CornerUpLeft,
+  ArrowRight,
+  BusFront,
+  LogOut,
+  Phone,
+  RefreshCw,
+  TicketCheck,
+  UserRound,
+} from 'lucide-react'
 import { request, type Journey, type TicketMode, type Route } from './api'
 import { useData, Status } from './shared'
 import { dayLabel } from './dates'
+import { haptic, useBackButton, useClosingConfirmation } from './telegram'
 
 type Profile = { authenticated: false } | { authenticated: true; client_id: string; fio: string | null }
 
@@ -12,6 +22,13 @@ function Login({ done }: { done: () => void }) {
   const [sent, setSent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  function editPhone() {
+    if (busy) return
+    setSent(false)
+    setCode('')
+    setError('')
+  }
+  useBackButton(sent ? editPhone : undefined)
   async function submit() {
     setBusy(true)
     setError('')
@@ -82,16 +99,7 @@ function Login({ done }: { done: () => void }) {
         {busy ? 'Подождите…' : sent ? 'Войти' : 'Получить код'}
       </button>
       {sent && (
-        <button
-          type="button"
-          className="link"
-          disabled={busy}
-          onClick={() => {
-            setSent(false)
-            setCode('')
-            setError('')
-          }}
-        >
+        <button type="button" className="link" disabled={busy} onClick={editPhone}>
           Изменить номер или запросить новый код
         </button>
       )}
@@ -106,6 +114,13 @@ export function Account({ children, needsName = false }: { children?: ReactNode;
   const [name, setName] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  useBackButton(
+    name !== undefined && data?.authenticated && data.fio
+      ? () => {
+          if (!busy) setName(undefined)
+        }
+      : undefined,
+  )
   async function update(logout = false) {
     setBusy(true)
     setProblem('')
@@ -204,16 +219,26 @@ export function Trips({
   change,
   routes,
   search,
+  reverse,
 }: {
   mode: TicketMode
   change: (m: TicketMode) => void
   routes: Route[]
   search: (r?: Route) => void
+  reverse: (ticket: Journey) => void
 }) {
   const [revision, setRevision] = useState(0)
   const [confirm, setConfirm] = useState<number>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  useClosingConfirmation(busy)
+  useBackButton(
+    confirm !== undefined
+      ? () => {
+          if (!busy) setConfirm(undefined)
+        }
+      : undefined,
+  )
   const { data, error: loadError } = useData<Ticket[]>('tickets?mode=' + mode, revision)
   const refresh = () => {
     setRevision((v) => v + 1)
@@ -224,7 +249,9 @@ export function Trips({
     setError('')
     try {
       await request('tickets/' + mode + '/' + id, 'DELETE')
+      haptic('success')
     } catch (e) {
+      haptic('error')
       setError((e as Error).message)
     } finally {
       refresh()
@@ -324,6 +351,12 @@ export function Trips({
                 {routes.some(([a, b]) => a === t.departure && b === t.destination) && (
                   <button className="link" onClick={() => search([t.departure, t.destination])}>
                     Повторить поиск
+                  </button>
+                )}
+                {routes.some(([a, b]) => a === t.destination && b === t.departure) && (
+                  <button className="link" onClick={() => reverse(t)}>
+                    <CornerUpLeft />
+                    Обратно
                   </button>
                 )}
                 {mode !== 'archive' && !t.cancelled && (

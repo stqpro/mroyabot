@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "test": "node --test tests/*.test.mjs",
+    "test:e2e": "npm run build && playwright test",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
@@ -15,6 +16,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
     "@types/react": "^18.3.33",
     "@types/react-dom": "^18.3.7",
     "typescript": "^7.1.2",

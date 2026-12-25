@@ -112,6 +112,18 @@ class Subscriptions(IsolatedAsyncioTestCase):
         await deliver(sender, self.actions)
         sender.send_message.assert_not_awaited()
 
+    async def test_notification_webapp_links_and_chat_actions(self):
+        for journey in (self.j, self.j.model_copy(update={"time": ""})):
+            await db.follow(42, journey)
+            await scan(self.api, include_dates=True)
+            sender = AsyncMock()
+            await deliver(sender, self.actions, "https://bot.example.com/")
+            keyboard = sender.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual(keyboard[0][0].web_app.url, "https://bot.example.com/?trip=ref")
+            self.assertEqual(len(keyboard), 3 if journey.time else 1)
+            saved = self.actions.save.await_args.args[1]
+            self.assertEqual(saved.trip_id, 123 if journey.time else 0)
+
     async def test_blocked_chat(self):
         await db.follow(42, self.j)
         await scan(self.api)

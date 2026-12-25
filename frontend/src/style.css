@@ -60,10 +60,10 @@ select { background: var(--surface) }
 input[type=date]::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer }
 .swap { border-radius: 50%; flex-shrink: 0 }
 .dates { margin-top: 16px; gap: 10px }
-.dates button { display: block; flex: 1; background: var(--subtle); border-radius: 14px; padding: 10px 0; line-height: 1.4 }
+.dates button:where(:not(.calendar)) { display: block; flex: 1; background: var(--subtle); border-radius: 14px; padding: 10px 0; line-height: 1.4 }
 .dates small { margin-bottom: 3px; text-transform: capitalize }
-.dates [aria-pressed=true], .action.primary { color: white; background: #2564eb }
-[aria-pressed=true] small { color: #e0edff }
+.dates button[aria-pressed=true], .action.primary { color: white; background: #2564eb }
+.dates [aria-pressed=true] small { color: inherit }
 .calendar { width: 64px; height: auto; align-self: stretch }
 .calendar svg { width: 23px; height: 23px }
 .title { gap: 15px; margin: 24px 0 12px }
@@ -127,7 +127,7 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .swap { width: 34px; height: 34px }
   .swap svg { width: 18px }
   .dates { margin-top: 10px; gap: 4px }
-  .dates button { padding: 8px 0; border-radius: 10px; font-size: 12px }
+  .dates button:where(:not(.calendar)) { padding: 8px 0; border-radius: 10px; font-size: 12px }
   .dates small { font-size: 10px }
   .calendar { width: 38px; border-radius: 10px }
   .calendar svg { width: 19px }
@@ -149,7 +149,7 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
 @media(max-width: 370px) {
   .city svg:first-child { display: none }
   .row { padding-inline: 9px; grid-template-columns: 1fr 1.2fr 86px }
-  .dates button { font-size: 11px }
+  .dates button:where(:not(.calendar)) { font-size: 11px }
   .dates small { font-size: 9px }
 }
 
@@ -210,4 +210,54 @@ nav b { position: absolute; top: 3px; left: calc(50% + 6px); outline: 2px solid 
   .shortcuts { gap: 2px }
   .link, .modes button { font-size: 11px }
   .ticket, .warning { padding: 10px }
+}
+
+.next-trip, .notice {
+  background: var(--surface); border-radius: 17px; margin-top: 14px; padding: 14px 18px;
+  border: 1px solid var(--line); display: flex; align-items: center; gap: 12px;
+}
+.next-info { flex: 1; min-width: 0; gap: 12px; text-align: left; justify-content: flex-start }
+.next-info span { flex: 1; overflow-wrap: anywhere }
+.next-info strong { display: block; margin-block: 2px; font-size: 17px }
+.next-info small:first-child, .next-info > svg { color: var(--accent) }
+.next-trip .link { padding: 6px 12px; background: var(--tint); border-radius: 12px }
+.notice { font-size: 14px; justify-content: space-between }
+.notice button { flex-shrink: 0 }
+.week-heading { margin: 20px 0 10px; font-size: 14px }
+.week-heading .icon { background: var(--tint); color: var(--accent) }
+.week { display: grid; gap: 6px }
+.week button { justify-content: space-between; padding: 12px; font-size: 14px; min-height: 48px;
+  border: 1px solid transparent; background: var(--subtle); border-radius: 12px }
+.week button > span:first-child::first-letter { text-transform: uppercase }
+.week [aria-pressed=true] { border-color: var(--accent); background: var(--tint); color: var(--accent) }
+.availability { display: inline-flex; gap: 6px; align-items: center; font-weight: 650; color: var(--muted); font-size: 12px }
+.availability::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor }
+.availability[data-status=available]::before { background: #16ad86 }
+.availability[data-status=full]::before { background: #e6a024 }
+.availability[data-status=unknown]::before { background: transparent; outline: 1px solid currentColor }
+.week-footer { margin-top: 14px }
+.date-jump { display: inline-flex; align-items: center; gap: 6px; position: relative; overflow: hidden }
+.skeletons { display: grid; gap: 10px }
+.hero + .skeletons { position: relative; margin-top: -12px }
+.skeleton { display: grid; grid-template-columns: 20% 27% 28%; align-items: center; justify-content: space-between;
+  padding: 21px 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line) }
+.shimmer { display: block; height: 20px; border-radius: 8px; background: linear-gradient(100deg,var(--line) 32%,var(--subtle) 48%,var(--line) 64%); background-size: 300% 100% }
+.skeleton span:last-child { height: 32px }
+.week .shimmer { width: 72px; height: 14px }
+@media(prefers-reduced-motion:no-preference) {
+  .shimmer { animation: loading 1.5s linear infinite }
+  @keyframes loading { from { background-position: 100% 0 } to { background-position: 0 0 } }
+}
+@media(max-width:680px) {
+  .next-trip { padding: 12px 14px 6px; margin-top: 10px; align-items: stretch; flex-direction: column; gap: 5px }
+  .next-info { gap: 9px }
+  .next-info strong { font-size: 15px }
+  .next-trip .link { background: none; border-top: 1px solid var(--line); border-radius: 0 }
+  .week-heading { font-size: 13px }
+  .week-heading .icon { width: 36px; height: 36px }
+}
+@media(max-width:370px) {
+  .week button { padding: 9px; font-size: 12px }
+  .week-heading { font-size: 12px; gap: 4px }
+  .availability { font-size: 11px }
 }
