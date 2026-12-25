@@ -5,23 +5,27 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import socket
 import tempfile
 import time
 from datetime import timedelta
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
 
 import aiohttp
 import uvicorn
+from aiogram.fsm.storage.base import StorageKey
 
 from app.miniapp import create_app
 from app.utils import dbworker as db
+from app.utils.actions import Actions
 from app.utils.config_reader import ConfigurationError, load_config
-from app.utils.data_requests import ApiError, Schedule, Trip
+from app.utils.data_requests import ApiError, Schedule, Station, Ticket, Trip, UncertainResult, User
 from app.utils.date_strings import now
+from config.storage import create_storage
 
 TOKEN = "1234:test"
 
@@ -37,7 +41,10 @@ def signed(uid=42, offset=0):
     return "tma " + urlencode(fields)
 
 
-class MiniAppTests(IsolatedAsyncioTestCase):
+class MiniAppCase(IsolatedAsyncioTestCase):
+    def setup_storage(self):
+        self.storage = Mock()
+
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -56,7 +63,8 @@ class MiniAppTests(IsolatedAsyncioTestCase):
         self.selection = {**self.search, "time": "10:00", "trip_id": 7, "places": 2}
         self.trip = Trip(id=7, time="10:00", date=self.day, free_places=-1)
         self.api.schedule.return_value = Schedule(trips=[self.trip])
-        app = create_app(self.bot, self.api, self.actions, static)
+        self.setup_storage()
+        app = create_app(self.bot, self.api, self.actions, self.storage, static)
         server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False))
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
@@ -83,6 +91,26 @@ class MiniAppTests(IsolatedAsyncioTestCase):
             self.assertEqual(result.status, status, await result.text())
             self.assertEqual(result.headers["Cache-Control"], "no-store")
             return await result.json()
+
+
+class MiniAppTests(MiniAppCase):
+    async def test_saved_routes(self):
+        route = {"departure": "Минск", "destination": "Слоним"}
+        await self.call("routes", 422, method="POST", json={**route, "user_id": 43})
+        await self.call("routes", 422, method="POST", json={**route, "destination": "X"})
+        result = await self.call("routes", method="POST", json=route)
+        self.assertEqual(result["recent"], [["Минск", "Слоним"]])
+        await self.call("routes", method="POST", json={**route, "favorite": True})
+        self.assertFalse((await self.call("routes", auth=signed(43)))["favorites"])
+        for n in range(7):
+            await db.update_route(42, "Минск", str(n))
+        saved = await db.route_lists(42)
+        self.assertEqual([b for a, b in saved["recent"]], list("654321"))
+        self.assertEqual(saved["favorites"], [("Минск", "Слоним")])
+        result = await self.call("routes/history", method="DELETE")
+        self.assertEqual(result, {"favorites": [["Минск", "Слоним"]], "recent": []})
+        result = await self.call("routes", method="POST", json={**route, "favorite": False})
+        self.assertFalse(result["favorites"])
 
     async def test_authentication(self):
         async with self.http.get("/") as response:
@@ -154,3 +182,165 @@ class MiniAppTests(IsolatedAsyncioTestCase):
                 os.environ["WEBAPP_URL"] = url
                 with self.assertRaises(ConfigurationError):
                     load_config()
+
+
+@skipUnless(os.getenv("TEST_REDIS_URL"), "requires Redis")
+class AccountTests(MiniAppCase):
+    def setup_storage(self):
+        self.bot.id = secrets.randbelow(10**12) + 1000
+        self.storage = create_storage(os.environ["TEST_REDIS_URL"])
+        self.actions = Actions(self.storage.redis, self.bot.id)
+        self.key = StorageKey(bot_id=self.bot.id, user_id=42, chat_id=42)
+        self.api.user.return_value = User(client_id=7, fio="Иванов")
+        self.api.send_code.return_value = 48
+        self.api.check_code.return_value = "private-token"
+        self.addAsyncCleanup(self.storage.close)
+        self.addAsyncCleanup(self.clear_keys)
+
+    async def clear_keys(self):
+        redis = self.storage.redis
+        keys = [k async for k in redis.scan_iter(match=self.actions.prefix + ":*")]
+        if keys:
+            await redis.delete(*keys)
+
+    async def login(self):
+        await self.storage.set_data(self.key, {"token": "private-token"})
+
+    async def test_sms_shared_with_chat(self):
+        self.assertEqual(await self.call("profile"), {"authenticated": False})
+        await self.call("auth/sms", 422, method="POST", json={"phone": "bad"})
+        phone = {"phone": "+375291234567"}
+        await self.call("auth/sms", method="POST", json=phone)
+        await self.call("auth/sms", 429, method="POST", json=phone)
+        await self.call(
+            "auth/sms", 429, method="POST", auth=signed(43), json={"phone": "375291234567"}
+        )
+        self.api.send_code.assert_awaited_once_with("375291234567")
+        code = {"code": "0012"}
+        await self.call("auth/verify", 409, auth=signed(43), method="POST", json=code)
+        response = await self.call("auth/verify", method="POST", json=code)
+        self.assertEqual(response, {"authenticated": True})
+        self.api.check_code.assert_awaited_once_with(48, "0012")
+        self.assertEqual(await self.storage.get_data(self.key), {"token": "private-token"})
+        await self.call("auth/verify", 409, method="POST", json=code)
+        self.assertEqual(
+            await self.call("profile"), {"authenticated": True, "client_id": "7", "fio": "Иванов"}
+        )
+        await self.call("profile", 422, method="PUT", json={"fio": "123"})
+        await self.call("profile", method="PUT", json={"fio": "Іваноў"})
+        self.api.update_last_name.assert_awaited_once_with("private-token", "Іваноў")
+        await self.call("auth/logout", method="POST")
+        self.assertEqual(await self.storage.get_data(self.key), {})
+        await self.call("tickets?mode=booking", 403)
+
+    async def test_sms_attempts_limited(self):
+        self.api.check_code.side_effect = ApiError("Неверный код.")
+        await self.call("auth/sms", method="POST", json={"phone": "375291234567"})
+        for n in range(6):
+            await self.call(
+                "auth/verify", 502 if n < 5 else 409, method="POST", json={"code": "1234"}
+            )
+        self.assertEqual(self.api.check_code.await_count, 5)
+        self.assertEqual(await self.storage.get_data(self.key), {})
+
+    async def test_tickets_and_cancel(self):
+        await self.login()
+        self.api.tickets.return_value = [
+            Ticket(
+                id=9,
+                city_1="Минск",
+                city_2="Слоним",
+                date=self.day,
+                time="10:00",
+                status=1,
+                closed=0,
+                driver={"phone": "375290000000", "other": "private"},
+                car={"mark": "Ford"},
+            )
+        ]
+        (ticket,) = await self.call("tickets?mode=booking")
+        self.assertEqual(ticket["vehicle"], "Ford")
+        self.assertEqual(ticket["phone"], "+375290000000")
+        self.assertNotIn("private", str(ticket))
+        await self.call("tickets/archive/9", 422, method="DELETE")
+        await self.call("tickets/booking/10", 404, method="DELETE")
+        await self.call("tickets/booking/9", 403, method="DELETE", auth=signed(43))
+        self.api.cancel.assert_not_called()
+        await self.call("tickets/booking/9", method="DELETE")
+        await self.call("tickets/booking/9", 502, method="DELETE")
+        self.api.cancel.assert_awaited_once_with("private-token", "booking", 9)
+
+    async def preview(self, mode="booking", status=200):
+        return await self.call(
+            "orders/preview", status, method="POST", json={**self.selection, "mode": mode}
+        )
+
+    async def test_booking_single_use(self):
+        await self.preview(status=403)
+        await self.login()
+        await self.preview(status=409)
+        self.trip.free_places = 2
+        await self.preview(mode="reserve", status=409)
+        await self.preview(status=409)
+        self.api.schedule.return_value.stations_1 = [Station(id=5, name="Вокзал")]
+        invalid = await self.preview()
+        await self.call(
+            "orders/confirm", 422, method="POST", json={"ref": invalid["ref"], "station_id": 6}
+        )
+        preview = await self.preview()
+        self.assertEqual(preview["stations"], [{"id": 5, "name": "Вокзал"}])
+        self.api.create.assert_not_called()
+        body = {"ref": preview["ref"], "station_id": 5}
+        await self.storage.set_data(self.key, {"token": "another"})
+        await self.call("orders/confirm", 409, method="POST", json=body)
+        await self.login()
+        await self.call("orders/confirm", method="POST", json=body)
+        await self.call("orders/confirm", 409, method="POST", json=body)
+        self.api.create.assert_awaited_once()
+        token, journey, station = self.api.create.await_args.args
+        self.assertEqual(
+            (token, journey.places, journey.trip_id, station), ("private-token", 2, 7, 5)
+        )
+
+    async def test_reserve_and_uncertain_write(self):
+        await self.login()
+        self.api.create.side_effect = UncertainResult("Проверьте поездки.")
+        for attempt in range(2):
+            preview = await self.preview("reserve")
+            self.assertFalse(preview["stations"])
+            result = await self.call(
+                "orders/confirm", 502, method="POST", json={"ref": preview["ref"]}
+            )
+            if not attempt:
+                self.assertTrue(result["uncertain"])
+        self.api.create.assert_awaited_once()
+        self.assertIsNone(self.api.create.await_args.args[2])
+
+    async def test_reserve_cannot_be_submitted_again_in_chat(self):
+        await self.login()
+        preview = await self.preview("reserve")
+        body = {"ref": preview["ref"]}
+        await self.call("orders/confirm", method="POST", json=body)
+        journey = self.api.create.await_args.args[1]
+        with self.assertRaises(ApiError):
+            await self.actions.create_order(self.api, 42, "private-token", journey)
+        self.api.create.assert_awaited_once()
+
+    async def test_expired_preview_and_changed_user(self):
+        await self.login()
+        self.api.user.return_value.fio = None
+        await self.preview("reserve", status=409)
+        self.api.user.return_value.fio = "Иванов"
+        preview = await self.preview("reserve")
+        body = {"ref": preview["ref"]}
+        await self.storage.set_data(
+            StorageKey(bot_id=self.bot.id, user_id=43, chat_id=43), {"token": "private-token"}
+        )
+        await self.call("orders/confirm", 409, auth=signed(43), method="POST", json=body)
+        redis = self.storage.redis
+        keys = [key async for key in redis.scan_iter(match=self.actions.prefix + ":42:order:*")]
+        (key,) = keys
+        self.assertTrue(0 < await redis.ttl(key) <= 300)
+        await redis.delete(key)
+        await self.call("orders/confirm", 409, method="POST", json=body)
+        self.api.create.assert_not_called()

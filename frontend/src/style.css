@@ -5,7 +5,7 @@ body, h1, h2, h3 { margin: 0 }
   --line: #e2e8f2; --accent: #205ee4; --tint: #eaf1ff; --subtle: #f5f8fc;
   background: var(--bg); color: var(--text); min-height: 100dvh;
   font: 550 16px/1.45 'Manrope Variable', sans-serif;
-  padding: env(safe-area-inset-top) 0 calc(32px + env(safe-area-inset-bottom));
+  padding: env(safe-area-inset-top) 0 calc(102px + env(safe-area-inset-bottom));
 }
 .app.dark {
   color-scheme: dark; --bg: #101725; --surface: #1d273a; --text: #f0f5ff; --muted: #a7b8d2;
@@ -33,10 +33,12 @@ nav svg { width: 17px; height: 17px }
 nav [aria-pressed=true], .icon:hover { color: var(--accent); background: var(--tint) }
 nav b { background: #2564eb; color: white; border-radius: 10px; font-size: 11px; min-width: 17px; line-height: 17px }
 .hero {
+  --scene: url('./hero-day.webp'); --sky: #fff6db;
   aspect-ratio: 900/220; border-radius: 26px 26px 0 0;
-  background: #daedff url('./road.svg') right center / cover no-repeat;
+  background: linear-gradient(90deg, var(--sky), transparent 42%), var(--sky) var(--scene) right center / cover no-repeat;
   color: #102c57; padding: 5.2% 5%; font-size: clamp(14px, 2vw, 18px);
 }
+.hero.night { --scene: url('./hero-night.webp'); --sky: #e3ddff }
 .dark .hero { filter: brightness(.83) }
 h1 { font-size: clamp(32px, 5vw, 52px); letter-spacing: -.052em; line-height: 1.2; margin-bottom: 6px; font-weight: 820 }
 .hero span { color: #365679; font-weight: 650 }
@@ -53,7 +55,7 @@ h1 { font-size: clamp(32px, 5vw, 52px); letter-spacing: -.052em; line-height: 1.
 .city strong { display: block; color: var(--text); font-size: 19px; line-height: 1.45; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 small { display: block; font-size: 13px; font-weight: 600; color: var(--muted) }
 .city svg:last-of-type { width: 16px; color: var(--muted) }
-select, input[type=date] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }
+.city select, input[type=date] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }
 select { background: var(--surface) }
 input[type=date]::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer }
 .swap { border-radius: 50%; flex-shrink: 0 }
@@ -102,8 +104,8 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
 .counter div { margin-right: auto }
 .counter .icon { color: var(--accent); background: var(--tint) }
 .primary { width: 100%; margin-top: 6px; min-height: 50px }
-.primary.danger { background: #ce3844 }
-.sheet .error { color: #d33f4a }
+.action.danger { background: #ce3844 }
+.error, .sheet .error { color: #d33f4a }
 .sheet .success { color: #1ea27d }
 @media(max-width: 680px) {
   main { width: 100%; padding: 0 13px }
@@ -111,10 +113,10 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .brand { font-size: 20px; gap: 6px }
   i, .brand i { width: 33px; height: 33px; border-radius: 11px }
   .brand svg { width: 22px; height: 22px }
-  nav { padding: 3px; gap: 0; border-radius: 14px }
-  nav button { padding: 9px; gap: 5px; font-size: 12px }
-  nav svg { width: 15px; height: 15px }
-  .hero { background-image: linear-gradient(90deg, #daedffdb, #daedff8a 37%, transparent 52%), url('./road.svg'); aspect-ratio: 2.95; padding: 6% 4.5%; border-radius: 20px 20px 0 0; font-size: clamp(10px, 3vw, 15px) }
+  .hero {
+    background-image: linear-gradient(90deg, var(--sky), var(--sky) 37%, transparent 63%), var(--scene);
+    aspect-ratio: 2.95; padding: 6% 4.5%; border-radius: 20px 20px 0 0; font-size: clamp(10px, 3vw, 15px);
+  }
   h1 { font-size: clamp(22px,6.6vw,36px); margin-bottom: 4px }
   .panel, .subscriptions, .hero + .empty { margin-top: -12px; border-radius: 17px }
   .panel { padding: 12px 10px }
@@ -145,8 +147,67 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .sheet { padding: 24px 20px calc(22px + env(safe-area-inset-bottom)) }
 }
 @media(max-width: 370px) {
-  .city svg:first-child, nav svg { display: none }
+  .city svg:first-child { display: none }
   .row { padding-inline: 9px; grid-template-columns: 1fr 1.2fr 86px }
   .dates button { font-size: 11px }
   .dates small { font-size: 9px }
+}
+
+nav {
+  position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 4;
+  width: min(100%, 900px); box-shadow: 0 -4px 24px #0e284512;
+  padding: 7px 8px calc(7px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0;
+}
+nav button { flex: 1; position: relative; flex-direction: column; font-size: 12px; padding: 7px 0; gap: 3px }
+nav svg { width: 21px; height: 21px }
+nav b { position: absolute; top: 3px; left: calc(50% + 6px); outline: 2px solid var(--surface) }
+.title .action { margin-left: auto; font-size: 13px; padding: 10px 12px; background: var(--surface) }
+.title .action[aria-expanded=true] { background: var(--tint) }
+.shortcuts, .line, .person, .detail, .times, .modes { display: flex; align-items: center; gap: 10px }
+.shortcuts, .line { justify-content: space-between; flex-wrap: wrap }
+.shortcuts { margin: 14px 5px -5px; border-top: 1px solid var(--line); padding-top: 8px }
+.link, .detail a { font-size: 14px; color: var(--accent); text-decoration: none; min-height: 36px }
+.link svg, .detail svg { width: 17px; height: 17px }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; overflow-wrap: anywhere }
+.stack label { font-size: 14px; color: var(--muted); font-weight: 700; display: block }
+.stack input, .stack select {
+  display: block; width: 100%; min-width: 0; margin-top: 5px; padding: 12px 10px;
+  color: var(--text); font-size: 16px; background: var(--subtle); border: 1px solid var(--line); border-radius: 12px;
+}
+.stack input { cursor: text }
+.saved, .summary, .warning, .filters, .ticket { border-radius: 16px; padding: 16px; background: var(--subtle) }
+.saved { margin-top: 12px; gap: 6px; justify-items: start }
+.saved .line { width: 100% }
+.saved .icon { width: 36px; height: 36px; color: var(--accent) }
+.filters { margin: 0 0 12px; background: var(--surface) }
+.times label { flex: 1; min-width: 0 }
+.modes { gap: 3px; padding: 4px; background: var(--subtle); border-radius: 14px }
+.modes button { flex: 1; font-size: 14px; padding: 11px 3px; border-radius: 11px; color: var(--muted) }
+.modes button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: 0 2px 6px #17305f10 }
+.modes button[aria-label] { max-width: 42px }
+.modes svg { width: 16px; height: 16px }
+.checkout { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line) }
+.secondary { margin-top: 12px; width: 100% }
+.version { text-align: center; padding-top: 14px; border-top: 1px solid var(--line); margin-top: 12px }
+.person, .detail { flex-wrap: wrap }
+.detail { color: var(--muted); font-size: 14px }
+.detail a { min-height: 0 }
+.ticket { gap: 8px }
+.ticket .line:first-child { color: var(--accent) }
+.warning { background: var(--surface) }
+.warning .line { margin-top: 10px }
+.warning .action { font-size: 13px; padding: 10px }
+.destructive { color: #ce3844 }
+.dark .destructive, .dark .error { color: #ff9a93 }
+@media(max-width: 680px) {
+  .shortcuts { margin: 10px 2px -6px; padding-top: 4px }
+  .link, .stack label { font-size: 12px }
+  .title .action { padding: 9px; font-size: 12px }
+  .modes button { font-size: 12px }
+  nav button { font-size: 11px }
+}
+@media(max-width: 370px) {
+  .shortcuts { gap: 2px }
+  .link, .modes button { font-size: 11px }
+  .ticket, .warning { padding: 10px }
 }

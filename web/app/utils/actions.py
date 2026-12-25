@@ -7,7 +7,8 @@ from typing import Literal
 from aiogram.filters.callback_data import CallbackData
 from redis.asyncio import Redis
 
-from .data_requests import ApiError, Journey, UncertainResult
+from .data_requests import ApiError, BookingDetails, Journey, Prosta, UncertainResult
+from .date_strings import expired
 
 
 class Choice(CallbackData, prefix="go"):
@@ -47,7 +48,7 @@ class Actions:
         return Journey.model_validate_json(value)
 
     @asynccontextmanager
-    async def once(self, uid: int, operation: str):
+    async def once(self, uid: int, operation: str, *, success_ttl: int | None = None):
         key = f"{self.prefix}:{uid}:sent:{operation}"
         if not await self.redis.set(key, "1", nx=True, ex=86400):
             raise ApiError("Запрос уже отправлен. Проверь заявки в /account.")
@@ -59,3 +60,22 @@ class Actions:
         except ApiError:
             await self.redis.delete(key)
             raise
+        else:
+            if success_ttl:
+                await self.redis.expire(key, success_ttl)
+
+    async def create_order(
+        self,
+        api: Prosta,
+        uid: int,
+        token: str,
+        journey: Journey,
+        station_id: int | None = None,
+        *,
+        reviewed: BookingDetails | None = None,
+    ):
+        # Shared by chat and WebApp, even when two separate confirmations exist.
+        if expired(journey.date, journey.time):
+            raise ApiError("Рейс уже отправился.")
+        async with self.once(uid, f"trip:{journey.trip_id}", success_ttl=90):
+            await api.create(token, journey, station_id, reviewed=reviewed)

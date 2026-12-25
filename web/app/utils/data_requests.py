@@ -23,6 +23,10 @@ class ApiError(Exception):
     """Safe, user-facing message."""
 
 
+class AccessDenied(ApiError):
+    """The carrier rejected authorization."""
+
+
 class UncertainResult(ApiError):
     """A write may have reached the server."""
 
@@ -56,6 +60,22 @@ class Schedule(BaseModel):
             (trip for trip in self.trips if not expired(trip.date, trip.time, current)),
             key=lambda trip: trip.time,
         )
+
+
+def vehicle_name(car: dict | None) -> str:
+    return " ".join(
+        str(car[k])
+        for k in ("color", "mark", "model", "number")
+        if car and isinstance(car.get(k), (str, int)) and car[k]
+    )
+
+
+class BookingDetails(BaseModel):
+    """Details shown to the passenger before final confirmation."""
+
+    fio: str
+    vehicle: str
+    stations: list[Station]
 
 
 class User(BaseModel):
@@ -107,7 +127,7 @@ class Prosta:
                     **kwargs,
                 ) as response:
                     if response.status in (401, 403):
-                        raise ApiError(
+                        raise AccessDenied(
                             "Доступ отклонён. Выйди через /logout и войди заново через /account."
                         )
                     if response.status != 200:
@@ -240,11 +260,30 @@ class Prosta:
             "/api/user.update", post=True, params={"fio": name, "personal_token": token}
         )
 
-    async def create(self, token, journey: Journey, station_id: int | None = None):
+    async def create(
+        self,
+        token,
+        journey: Journey,
+        station_id: int | None = None,
+        *,
+        reviewed: BookingDetails | None = None,
+    ):
         user = await self.user(token)
         if not user.fio:
             raise ApiError("Укажи фамилию в личном кабинете /account.")
         schedule = await self.check_trip(journey, reserve=station_id is None)
+        if reviewed:
+            trip = next(t for t in schedule.trips if journey.matches(t))
+
+            def pickup(stations):
+                return next((s for s in stations if s.id == station_id), None)
+
+            if (
+                user.fio != reviewed.fio
+                or vehicle_name(trip.car) != reviewed.vehicle
+                or pickup(reviewed.stations) != pickup(schedule.stations_1)
+            ):
+                raise ApiError("Данные поездки изменились. Проверьте рейс и подтвердите заново.")
         payload = {
             "personal_token": token,
             "trip_id": journey.trip_id,

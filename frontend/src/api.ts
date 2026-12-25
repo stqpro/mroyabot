@@ -1,5 +1,12 @@
 export type Route = [string, string]
-export type Directory = { routes: Route[]; today: string; last_day: string; version: string }
+export type SavedRoutes = { favorites: Route[]; recent: Route[] }
+export type TicketMode = 'booking' | 'reserve' | 'archive'
+export type Directory = SavedRoutes & {
+  routes: Route[]
+  today: string
+  last_day: string
+  version: string
+}
 export type Trip = { id: number; time: string; free_places: number; vehicle: string }
 export type Schedule = { trips: Trip[]; can_follow_date: boolean }
 export type Journey = { departure: string; destination: string; date: string }
@@ -23,15 +30,19 @@ declare global {
 export const tg = window.Telegram?.WebApp
 
 export async function request<T>(path: string, method = 'GET', body?: object): Promise<T> {
+  const changesTicket = path === 'orders/confirm' || (method === 'DELETE' && path.startsWith('tickets/'))
+  const fallback = changesTicket
+    ? 'Ответ не получен. Проверьте раздел «Поездки» перед повторной попыткой.'
+    : 'Сервис временно недоступен. Проверьте соединение.'
   const res = await fetch('/api/' + path, {
     method,
     headers: { Authorization: 'tma ' + tg?.initData, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(22000),
+    signal: AbortSignal.timeout(changesTicket ? 75000 : path === 'orders/preview' ? 55000 : 30000),
   }).catch(() => {
-    throw new Error('Проверьте соединение и попробуйте ещё раз.')
+    throw new Error(fallback)
   })
   const data = await res.json().catch(() => null)
-  if (!res.ok || !data) throw new Error(data?.detail || 'Сервис временно недоступен.')
+  if (!res.ok || !data) throw new Error(data?.detail || fallback)
   return data
 }

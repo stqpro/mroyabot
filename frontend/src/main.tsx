@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AppRoot, Spinner } from '@telegram-apps/telegram-ui'
+import { AppRoot } from '@telegram-apps/telegram-ui'
 import {
   ArrowRight,
   Bell,
   BellRing,
   BusFront,
   ChevronRight,
-  Clock3,
-  RefreshCw,
+  Ticket,
+  UserRound,
   Search,
   Send,
   Trash2,
@@ -17,46 +17,95 @@ import {
 import '@telegram-apps/telegram-ui/dist/styles.css'
 import '@fontsource-variable/manrope'
 import './style.css'
-import { request, tg, type Directory, type Journey, type Schedule, type Subscription } from './api'
-import { dayLabel, seats, SearchPanel, Details, type Choice } from './components'
+import {
+  request,
+  tg,
+  type Route,
+  type SavedRoutes,
+  type TicketMode,
+  type Directory,
+  type Journey,
+  type Schedule,
+  type Subscription,
+} from './api'
+import { useData, Status } from './shared'
+import { Account, Trips } from './account'
+import { bannerAt, dayLabel, seats } from './dates'
+import { Saved, Filters, defaults } from './search'
+import { SearchPanel, Details, type Choice } from './components'
 
-function useData<T>(path: string | null, revision: number): { data?: T; error?: string } {
-  const [state, set] = useState<{ key: string; data?: T; error?: string }>()
-  const key = path + ':' + revision
+const tabs = [
+  ['Поиск', Search, 'Куда едем?', 'Маршрутки по Беларуси'],
+  ['Поездки', Ticket, 'Мои поездки', 'Брони, резерв и архив'],
+  ['Подписки', Bell, 'Подписки', 'Уведомления в Telegram'],
+  ['Профиль', UserRound, 'Профиль', 'Аккаунт prosta.by'],
+] as const
+type Tab = (typeof tabs)[number][0]
+
+function Hero({ title, subtitle }: { title: string; subtitle: string }) {
+  const [period, setPeriod] = useState(() => bannerAt(Date.now()).period)
   useEffect(() => {
-    if (!path) return
-    let active = true
-    request<T>(path)
-      .then((data) => active && set({ key, data }))
-      .catch((error) => active && set({ key, error: error.message }))
-    return () => {
-      active = false
+    let timer: number
+    function sync() {
+      window.clearTimeout(timer)
+      if (document.hidden) return
+      const { period, delay } = bannerAt(Date.now())
+      setPeriod(period)
+      timer = window.setTimeout(sync, delay)
     }
-  }, [path, key])
-  return state?.key === key ? state : {}
-}
-
-function Status({ error, retry }: { error?: string; retry: () => void }) {
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('pageshow', sync)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('pageshow', sync)
+    }
+  }, [])
   return (
-    <div className="empty" role="status">
-      {error ? (
-        <>
-          <p>{error}</p>
-          <button className="action" onClick={retry}>
-            <RefreshCw />
-            Повторить
-          </button>
-        </>
-      ) : (
-        <Spinner size="m" />
-      )}
+    <div className={'hero ' + period}>
+      <h1>{title}</h1>
+      <span>{subtitle}</span>
     </div>
   )
 }
 
 function App() {
   const [dark, setDark] = useState(tg?.colorScheme === 'dark')
-  const [search, setSearch] = useState(true)
+  const [tab, setTab] = useState<Tab>('Поиск')
+  const [mode, setMode] = useState<TicketMode>('booking')
+  const search = tab === 'Поиск'
+  const [, , title, subtitle] = tabs.find(([name]) => name === tab)!
+  const [filter, setFilter] = useState(defaults)
+  const [saved, setSaved] = useState<SavedRoutes>()
+  const [saveError, setSaveError] = useState('')
+  const writes = useRef(Promise.resolve())
+  function updateRoutes(route?: Route, favorite?: boolean) {
+    // Keep rapid direction changes and favorite toggles in user order.
+    writes.current = writes.current
+      .then(async () => {
+        setSaveError('')
+        const data = route
+          ? await request<SavedRoutes>('routes', 'POST', {
+              departure: route[0],
+              destination: route[1],
+              favorite,
+            })
+          : await request<SavedRoutes>('routes/history', 'DELETE')
+        setSaved(data)
+      })
+      .catch((e) => setSaveError(e.message))
+  }
+  function select(j: Journey) {
+    setSelected(j)
+    updateRoutes([j.departure, j.destination])
+  }
+  function go(page: Tab) {
+    setChoice(undefined)
+    setTab(page)
+    refresh()
+    window.scrollTo(0, 0)
+  }
   const [selected, setSelected] = useState<Journey>()
   const [choice, setChoice] = useState<Choice>()
   const [revision, setRevision] = useState(0)
@@ -64,9 +113,10 @@ function App() {
   const [routesRevision, setRoutesRevision] = useState(0)
   const authorized = !!tg?.initData
   const directory = useData<Directory>(authorized ? 'routes' : null, routesRevision)
-  const subscriptions = useData<Subscription[]>(authorized ? 'subscriptions' : null, revision)
+  const subscriptions = useData<Subscription[]>(authorized ? 'subscriptions' : null, revision, true)
   const routes = directory.data?.routes
-  const initial = routes?.find(([a, b]) => a === 'Минск' && b === 'Слоним') ?? routes?.[0]
+  const initial =
+    directory.data?.recent[0] ?? routes?.find(([a, b]) => a === 'Минск' && b === 'Слоним') ?? routes?.[0]
   const journey =
     selected ??
     (initial &&
@@ -78,8 +128,25 @@ function App() {
   const schedule = useData<Schedule>(
     journey && search ? 'trips?' + new URLSearchParams(journey) : null,
     revision,
+    true,
   )
   const list = subscriptions.data
+  const filtered = schedule.data?.trips.filter(
+    (t) =>
+      t.time >= filter.from && (!filter.to || t.time <= filter.to) && t.free_places >= filter.minimum,
+  )
+  useEffect(() => {
+    if (!search || !authorized || choice) return
+    const tick = () => {
+      if (!document.hidden) refresh()
+    }
+    const timer = setInterval(tick, 60000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [search, authorized, choice])
   useEffect(() => {
     tg?.ready()
     tg?.expand()
@@ -99,32 +166,22 @@ function App() {
             МрояБот
           </div>
           {authorized && (
-            <nav>
-              <button aria-pressed={search} onClick={() => setSearch(true)}>
-                <Search />
-                Рейсы
-              </button>
-              <button
-                aria-pressed={!search}
-                onClick={() => {
-                  setSearch(false)
-                  refresh()
-                }}
-              >
-                <Bell />
-                Подписки{!!list?.length && <b>{list.length}</b>}
-              </button>
+            <nav aria-label="Разделы">
+              {tabs.map(([name, Icon]) => (
+                <button key={name} aria-pressed={tab === name} onClick={() => go(name)}>
+                  <Icon />
+                  {name}
+                  {name === 'Подписки' && !!list?.length && <b>{list.length}</b>}
+                </button>
+              ))}
             </nav>
           )}
         </header>
-        <div className="hero">
-          <h1>{search ? 'Куда едем?' : 'Подписки'}</h1>
-          <span>{search ? 'Маршрутки по Беларуси' : 'Уведомления в Telegram'}</span>
-        </div>
+        <Hero title={title} subtitle={subtitle} />
         {!authorized ? (
           <div className="empty login">
             <Send />
-            <h2>Откройте Мрою в Telegram</h2>
+            <h2>Откройте МрояБот в Telegram</h2>
             <p>Отправьте боту /start и нажмите «Открыть приложение».</p>
           </div>
         ) : search ? (
@@ -135,17 +192,21 @@ function App() {
             />
           ) : (
             <>
-              <SearchPanel directory={directory.data} journey={journey} change={setSelected} />
-              <div className="title">
-                <h2>Расписание</h2>
-                <span>
-                  <Clock3 />
-                  Время минское
-                </span>
-                <button className="icon" aria-label="Обновить расписание" onClick={refresh}>
-                  <RefreshCw />
-                </button>
-              </div>
+              <SearchPanel directory={directory.data} journey={journey} change={select}>
+                <Saved
+                  saved={saved ?? directory.data}
+                  journey={journey}
+                  save={updateRoutes}
+                  clear={() => updateRoutes()}
+                  choose={([departure, destination]) => select({ ...journey, departure, destination })}
+                />
+                {saveError && (
+                  <small role="alert" className="error">
+                    {saveError}
+                  </small>
+                )}
+              </SearchPanel>
+              <Filters filter={filter} change={setFilter} refresh={refresh} />
               {!schedule.data ? (
                 <Status error={schedule.error} retry={refresh} />
               ) : !schedule.data.trips.length ? (
@@ -164,9 +225,16 @@ function App() {
                     <p>Выберите другой день поездки.</p>
                   )}
                 </div>
+              ) : !filtered?.length ? (
+                <div className="empty">
+                  <h3>Нет рейсов по заданным условиям</h3>
+                  <button className="action" onClick={() => setFilter(defaults)}>
+                    Сбросить фильтры
+                  </button>
+                </div>
               ) : (
                 <div className="rows">
-                  {schedule.data.trips.map((trip) => {
+                  {filtered.map((trip) => {
                     const free = trip.free_places
                     const watched = list?.find(
                       (s) =>
@@ -180,7 +248,13 @@ function App() {
                         className="row"
                         key={trip.id}
                         onClick={() =>
-                          setChoice({ kind: 'trip', item: journey, trip, watching: watched?.places })
+                          setChoice({
+                            kind: 'trip',
+                            item: journey,
+                            trip,
+                            watching: watched?.places,
+                            minimum: filter.minimum,
+                          })
                         }
                       >
                         <strong className="time">{trip.time}</strong>
@@ -206,7 +280,7 @@ function App() {
                           ) : (
                             <>
                               <Bell />
-                              Следить
+                              Варианты
                             </>
                           )}
                         </span>
@@ -217,6 +291,27 @@ function App() {
               )}
             </>
           )
+        ) : tab === 'Профиль' ? (
+          <section className="panel">
+            <Account />
+            {directory.data && <small className="version">МрояБот · {directory.data.version}</small>}
+          </section>
+        ) : tab === 'Поездки' ? (
+          <section className="panel">
+            <Account>
+              <Trips
+                mode={mode}
+                change={setMode}
+                routes={routes ?? []}
+                search={(r) => {
+                  setFilter(defaults)
+                  if (r && directory.data)
+                    select({ departure: r[0], destination: r[1], date: directory.data.today })
+                  go('Поиск')
+                }}
+              />
+            </Account>
+          </section>
         ) : (
           <div className="subscriptions">
             {!list ? (
@@ -226,7 +321,7 @@ function App() {
                 <Bell />
                 <h2>Подписок пока нет</h2>
                 <p>Выберите рейс, на который не хватает мест, или дату без расписания.</p>
-                <button className="action" onClick={() => setSearch(true)}>
+                <button className="action" onClick={() => go('Поиск')}>
                   К расписанию
                   <ArrowRight />
                 </button>
@@ -260,7 +355,17 @@ function App() {
             )}
           </div>
         )}
-        {choice && <Details choice={choice} close={() => setChoice(undefined)} refresh={refresh} />}
+        {choice && (
+          <Details
+            openTrips={(m) => {
+              setMode(m)
+              go('Поездки')
+            }}
+            choice={choice}
+            close={() => setChoice(undefined)}
+            refresh={refresh}
+          />
+        )}
       </main>
     </AppRoot>
   )

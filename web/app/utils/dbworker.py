@@ -1,11 +1,12 @@
 """One row per active subscription. A pending notification lives in that same row."""
 
 import asyncio
+import time
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 
-from peewee import BigIntegerField, IntegerField, Model, SqliteDatabase, TextField
+from peewee import BigIntegerField, BooleanField, IntegerField, Model, SqliteDatabase, TextField
 
 from .data_requests import Journey, Trip
 from .date_strings import now
@@ -43,6 +44,18 @@ class Subscription(Model):
         )
 
 
+class SavedRoute(Model):
+    user_id = BigIntegerField()
+    departure = TextField()
+    destination = TextField()
+    favorite = BooleanField(default=False)
+    last_used = BigIntegerField(default=0)
+
+    class Meta:
+        database = database
+        indexes = ((("user_id", "departure", "destination"), True),)
+
+
 def query(func):
     """Keep the entire query and its connection on the same worker thread."""
 
@@ -62,7 +75,7 @@ async def initialize(path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         database.init(path)
         with database.connection_context():
-            database.create_tables([Subscription], safe=True)
+            database.create_tables([Subscription, SavedRoute], safe=True)
 
     await asyncio.to_thread(setup)
 
@@ -184,3 +197,42 @@ def defer(key, timestamp):
     Subscription.update(attempts=Subscription.attempts + 1, retry_at=timestamp).where(
         Subscription.id == key
     ).execute()
+
+
+@query
+def route_lists(uid: int):
+    rows = (
+        SavedRoute.select().where(SavedRoute.user_id == uid).order_by(SavedRoute.last_used.desc())
+    )
+    items = list(rows)
+    return {
+        "favorites": [(r.departure, r.destination) for r in items if r.favorite],
+        "recent": [(r.departure, r.destination) for r in items if r.last_used],
+    }
+
+
+@query
+def update_route(uid: int, departure: str, destination: str, favorite: bool | None = None):
+    with database.atomic("IMMEDIATE"):
+        row, _ = SavedRoute.get_or_create(user_id=uid, departure=departure, destination=destination)
+        if favorite is None:
+            row.last_used = time.time_ns()
+        else:
+            row.favorite = favorite
+        row.save()
+        owner = SavedRoute.user_id == uid
+        recent = (
+            SavedRoute.select(SavedRoute.id)
+            .where(owner)
+            .order_by(SavedRoute.last_used.desc())
+            .limit(6)
+        )
+        SavedRoute.update(last_used=0).where(owner, SavedRoute.id.not_in(recent)).execute()
+        SavedRoute.delete().where(owner, ~SavedRoute.favorite, SavedRoute.last_used == 0).execute()
+
+
+@query
+def clear_history(uid: int):
+    with database.atomic("IMMEDIATE"):
+        SavedRoute.delete().where(SavedRoute.user_id == uid, ~SavedRoute.favorite).execute()
+        SavedRoute.update(last_used=0).where(SavedRoute.user_id == uid).execute()
