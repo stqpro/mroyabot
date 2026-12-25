@@ -96,7 +96,7 @@ function App() {
             <i>
               <BusFront />
             </i>
-            Мроя
+            МрояБот
           </div>
           {authorized && (
             <nav>
