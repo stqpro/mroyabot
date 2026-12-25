@@ -7,6 +7,7 @@ import {
   BellRing,
   BusFront,
   ChevronRight,
+  X,
   Ticket,
   UserRound,
   Search,
@@ -24,6 +25,7 @@ import {
   type SavedRoutes,
   type TicketMode,
   type Directory,
+  type NotificationTarget,
   type Journey,
   type Schedule,
   type Subscription,
@@ -31,7 +33,8 @@ import {
 import { useData, Status } from './shared'
 import { Account, Trips } from './account'
 import { bannerAt, dayLabel, seats } from './dates'
-import { Saved, Filters, defaults } from './search'
+import { launchRef, useBackButton, haptic } from './telegram'
+import { Saved, Filters, defaults, NextTrip } from './search'
 import { SearchPanel, Details, type Choice } from './components'
 
 const tabs = [
@@ -97,17 +100,26 @@ function App() {
       .catch((e) => setSaveError(e.message))
   }
   function select(j: Journey) {
+    haptic()
+    setLaunch(null)
+    setNotice('')
     setSelected(j)
     updateRoutes([j.departure, j.destination])
   }
   function go(page: Tab) {
+    if (page !== tab) haptic()
+    setLaunch(null)
+    setNotice('')
     setChoice(undefined)
     setTab(page)
     refresh()
     window.scrollTo(0, 0)
   }
+  const [launch, setLaunch] = useState(launchRef)
+  const [notice, setNotice] = useState('')
   const [selected, setSelected] = useState<Journey>()
   const [choice, setChoice] = useState<Choice>()
+  useBackButton(!search && !choice ? () => go('Поиск') : undefined)
   const [revision, setRevision] = useState(0)
   const refresh = () => setRevision((value) => value + 1)
   const [routesRevision, setRoutesRevision] = useState(0)
@@ -115,21 +127,53 @@ function App() {
   const directory = useData<Directory>(authorized ? 'routes' : null, routesRevision)
   const subscriptions = useData<Subscription[]>(authorized ? 'subscriptions' : null, revision, true)
   const routes = directory.data?.routes
+  const validRef = !!launch && /^[a-zA-Z0-9_-]{12}$/.test(launch)
+  const target = useData<NotificationTarget>(authorized && validRef ? 'notifications/' + launch : null)
+  const linked = target.data
+  const allowed = linked && routes?.some(([a, b]) => a === linked.departure && b === linked.destination)
   const initial =
     directory.data?.recent[0] ?? routes?.find(([a, b]) => a === 'Минск' && b === 'Слоним') ?? routes?.[0]
   const journey =
     selected ??
-    (initial &&
-      directory.data && {
-        departure: initial[0],
-        destination: initial[1],
-        date: directory.data.today,
-      })
+    (allowed && linked
+      ? { departure: linked.departure, destination: linked.destination, date: linked.date }
+      : !launch &&
+        initial &&
+        directory.data && {
+          departure: initial[0],
+          destination: initial[1],
+          date: directory.data.today,
+        })
   const schedule = useData<Schedule>(
     journey && search ? 'trips?' + new URLSearchParams(journey) : null,
     revision,
     true,
   )
+  // Resolve the link once. Never open a different departure when a trip was replaced.
+  useEffect(() => {
+    if (!launch || !routes) return
+    if (target.error || !validRef || (linked && !allowed)) {
+      setNotice(target.error || 'Маршрут из уведомления недоступен. Выберите другой рейс.')
+      setLaunch(null)
+      return
+    }
+    if (!linked || !journey || (!schedule.data && !schedule.error)) return
+    setSelected(journey)
+    setLaunch(null)
+    if (!linked.time || !schedule.data) return
+    const trip = schedule.data.trips.find((t) => t.id === linked.trip_id && t.time === linked.time)
+    if (trip) setChoice({ kind: 'trip', trip, item: journey, minimum: linked.places })
+    else setNotice('Рейс из уведомления больше недоступен. Выберите другое время.')
+  }, [launch, validRef, routes, allowed, linked, journey, target.error, schedule.data, schedule.error])
+
+  function reverse(ticket: Journey) {
+    const d = directory.data
+    if (!d) return
+    const date = ticket.date >= d.today && ticket.date <= d.last_day ? ticket.date : d.today
+    setFilter(defaults)
+    select({ departure: ticket.destination, destination: ticket.departure, date })
+    go('Поиск')
+  }
   const list = subscriptions.data
   const filtered = schedule.data?.trips.filter(
     (t) =>
@@ -185,9 +229,11 @@ function App() {
             <p>Отправьте боту /start и нажмите «Открыть приложение».</p>
           </div>
         ) : search ? (
-          !journey || !directory.data ? (
+          !journey || !directory.data || launch ? (
             <Status
-              error={directory.error || (routes && 'Сейчас нет доступных маршрутов.')}
+              error={
+                directory.error || (routes?.length === 0 ? 'Сейчас нет доступных маршрутов.' : undefined)
+              }
               retry={() => setRoutesRevision(routesRevision + 1)}
             />
           ) : (
@@ -206,9 +252,26 @@ function App() {
                   </small>
                 )}
               </SearchPanel>
+              {notice && (
+                <div className="notice" role="status">
+                  {notice}
+                  <button className="icon" aria-label="Скрыть сообщение" onClick={() => setNotice('')}>
+                    <X />
+                  </button>
+                </div>
+              )}
+              <NextTrip
+                routes={directory.data.routes}
+                revision={revision}
+                reverse={reverse}
+                open={() => {
+                  setMode('booking')
+                  go('Поездки')
+                }}
+              />
               <Filters filter={filter} change={setFilter} refresh={refresh} />
               {!schedule.data ? (
-                <Status error={schedule.error} retry={refresh} />
+                <Status rows={4} error={schedule.error} retry={refresh} />
               ) : !schedule.data.trips.length ? (
                 <div className="empty">
                   <BusFront />
@@ -247,7 +310,9 @@ function App() {
                       <button
                         className="row"
                         key={trip.id}
-                        onClick={() =>
+                        onClick={() => {
+                          haptic()
+                          setLaunch(null)
                           setChoice({
                             kind: 'trip',
                             item: journey,
@@ -255,7 +320,7 @@ function App() {
                             watching: watched?.places,
                             minimum: filter.minimum,
                           })
-                        }
+                        }}
                       >
                         <strong className="time">{trip.time}</strong>
                         <span className="vehicle">
@@ -301,6 +366,7 @@ function App() {
             <Account>
               <Trips
                 mode={mode}
+                reverse={reverse}
                 change={setMode}
                 routes={routes ?? []}
                 search={(r) => {

@@ -1,6 +1,59 @@
 import { useState } from 'react'
-import { Clock3, Heart, RefreshCw, SlidersHorizontal, X } from 'lucide-react'
-import type { Route, SavedRoutes, Journey } from './api'
+import {
+  CornerUpLeft,
+  Ticket,
+  ChevronRight,
+  Clock3,
+  Heart,
+  RefreshCw,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
+import type { Route, SavedRoutes, Journey, NextTicket } from './api'
+import { dayLabel } from './dates'
+import { useData } from './shared'
+
+export function NextTrip({
+  routes,
+  revision,
+  reverse,
+  open,
+}: {
+  routes: Route[]
+  revision: number
+  reverse: (t: Journey) => void
+  open: () => void
+}) {
+  const { data } = useData<{ ticket: NextTicket | null }>('tickets/next', revision, true)
+  const ticket = data?.ticket
+  if (!ticket) return null
+  const canReturn = routes.some(([a, b]) => a === ticket.destination && b === ticket.departure)
+  return (
+    <section className="next-trip" aria-label="Ближайшая поездка">
+      <button className="next-info" onClick={open}>
+        <i>
+          <Ticket />
+        </i>
+        <span>
+          <small>
+            Ближайшая поездка · {dayLabel(ticket.date)} в {ticket.time}
+          </small>
+          <strong>
+            {ticket.departure} → {ticket.destination}
+          </strong>
+          {ticket.pickup && <small>Посадка · {ticket.pickup}</small>}
+        </span>
+        <ChevronRight />
+      </button>
+      {canReturn && (
+        <button className="link" onClick={() => reverse(ticket)}>
+          <CornerUpLeft />
+          Найти обратный рейс
+        </button>
+      )}
+    </section>
+  )
+}
 
 export function Saved({
   saved,

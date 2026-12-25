@@ -25,6 +25,9 @@ import {
 
 import { dayLabel, shift, seats } from './dates'
 import { Account } from './account'
+import { Calendar } from './calendar'
+import { haptic, useBackButton, useClosingConfirmation } from './telegram'
+
 function City({
   title,
   value,
@@ -73,7 +76,9 @@ export function SearchPanel({
   const reverse = destinations(destination).includes(departure)
   const calendarStart = (day: string) =>
     day < shift(today, 5) ? today : day > shift(last_day, -4) ? shift(last_day, -4) : day
-  const [start, setStart] = useState(() => calendarStart(date))
+  const [calendar, setCalendar] = useState(false)
+  const [first, setFirst] = useState(() => calendarStart(date))
+  const start = date < first || date > shift(first, 4) ? calendarStart(date) : first
   return (
     <section className="panel" aria-label="Поиск рейсов">
       <div className="cities">
@@ -129,23 +134,22 @@ export function SearchPanel({
             </button>
           )
         })}
-        <label className="calendar">
+        <button className="calendar" aria-label="Выбрать дату" onClick={() => setCalendar(true)}>
           <CalendarDays />
-          <input
-            aria-label="Выбрать дату"
-            type="date"
-            min={today}
-            max={last_day}
-            value={date}
-            onChange={(e) => {
-              const day = e.target.value
-              if (day < today || day > last_day) return
-              setStart(calendarStart(day))
-              change({ ...journey, date: day })
-            }}
-          />
-        </label>
+        </button>
       </div>
+      {calendar && (
+        <Calendar
+          directory={directory}
+          journey={journey}
+          close={() => setCalendar(false)}
+          choose={(day) => {
+            setFirst(calendarStart(day))
+            change({ ...journey, date: day })
+            setCalendar(false)
+          }}
+        />
+      )}
       {children}
     </section>
   )
@@ -176,6 +180,12 @@ export function Details({
   const [completed, setCompleted] = useState(false)
   const [checkout, setCheckout] = useState(false)
   const [message, setMessage] = useState('')
+  useBackButton(() => {
+    if (busy) return
+    if (checkout && !completed) setCheckout(false)
+    else close()
+  })
+  useClosingConfirmation(checkout && !completed)
   const { item } = choice
   const trip = choice.kind === 'trip' ? choice.trip : null
   const remove = choice.kind === 'remove'
@@ -208,8 +218,10 @@ export function Details({
             places,
           }))
       setMessage(result.message)
+      haptic('success')
       refresh()
     } catch (e) {
+      haptic('error')
       setError((e as Error).message)
       refresh()
     } finally {
@@ -280,7 +292,10 @@ export function Details({
                   className="icon"
                   aria-label="Уменьшить"
                   disabled={busy || places === 1}
-                  onClick={() => setPlaces(places - 1)}
+                  onClick={() => {
+                    haptic()
+                    setPlaces(places - 1)
+                  }}
                 >
                   <Minus />
                 </button>
@@ -289,7 +304,10 @@ export function Details({
                   className="icon"
                   aria-label="Увеличить"
                   disabled={busy || places === 4}
-                  onClick={() => setPlaces(places + 1)}
+                  onClick={() => {
+                    haptic()
+                    setPlaces(places + 1)
+                  }}
                 >
                   <Plus />
                 </button>
@@ -394,7 +412,9 @@ function Checkout({
       })
       finished()
       setMessage(data.message)
+      haptic('success')
     } catch (e) {
+      haptic('error')
       setError((e as Error).message)
     } finally {
       setBusy(false)

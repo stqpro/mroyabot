@@ -10,10 +10,26 @@ export type Directory = SavedRoutes & {
 export type Trip = { id: number; time: string; free_places: number; vehicle: string }
 export type Schedule = { trips: Trip[]; can_follow_date: boolean }
 export type Journey = { departure: string; destination: string; date: string }
+export type NextTicket = Journey & { time: string; pickup: string }
+export type NotificationTarget = Journey & { time: string; trip_id: number | null; places: number }
 export type Subscription = Journey & { id: string; time: string; places: number }
 
 interface WebApp {
   initData: string
+  initDataUnsafe?: { start_param?: string }
+  isVersionAtLeast?(version: string): boolean
+  BackButton?: {
+    show(): void
+    hide(): void
+    onClick(fn: () => void): void
+    offClick(fn: () => void): void
+  }
+  HapticFeedback?: {
+    selectionChanged(): void
+    notificationOccurred(kind: 'success' | 'error'): void
+  }
+  enableClosingConfirmation?(): void
+  disableClosingConfirmation?(): void
   colorScheme: 'dark' | 'light'
   ready(): void
   expand(): void

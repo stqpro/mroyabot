@@ -23,6 +23,7 @@ from .utils.data_requests import (
     Time,
     vehicle_name,
 )
+from .utils.date_strings import expired, now
 
 
 class Form(BaseModel):
@@ -163,6 +164,36 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         async with session(uid) as state:
             await api.update_last_name(await token_for(state), body.fio)
         return {"message": "Фамилия сохранена."}
+
+    @router.get("/tickets/next")
+    async def next_ticket(uid: UserID):
+        token = (await context(uid).get_data()).get("token")
+        if not token:
+            return {"ticket": None}
+        items = await api.tickets(token, "booking")
+        current = now()
+        upcoming = []
+        for t in items:
+            if t.closed or t.status not in (1, 2):
+                continue
+            if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", t.time):
+                continue
+            hour, minute, *_ = t.time.split(":")
+            departure_time = f"{hour.zfill(2)}:{minute}"
+            if not expired(t.date, departure_time, current):
+                upcoming.append((t.date, departure_time, t))
+        if not upcoming:
+            return {"ticket": None}
+        day, departure_time, ticket = min(upcoming, key=lambda row: row[:2])
+        return {
+            "ticket": {
+                "departure": ticket.city_1,
+                "destination": ticket.city_2,
+                "date": day,
+                "time": departure_time,
+                "pickup": display_ticket(ticket)["pickup"],
+            }
+        }
 
     @router.get("/tickets")
     async def tickets(uid: UserID, mode: Literal["booking", "reserve", "archive"]):

@@ -9,7 +9,7 @@ import secrets
 import socket
 import tempfile
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, Mock, patch
@@ -23,7 +23,16 @@ from app.miniapp import create_app
 from app.utils import dbworker as db
 from app.utils.actions import Actions
 from app.utils.config_reader import ConfigurationError, load_config
-from app.utils.data_requests import ApiError, Schedule, Station, Ticket, Trip, UncertainResult, User
+from app.utils.data_requests import (
+    ApiError,
+    Journey,
+    Schedule,
+    Station,
+    Ticket,
+    Trip,
+    UncertainResult,
+    User,
+)
 from app.utils.date_strings import now
 from config.storage import create_storage
 
@@ -131,6 +140,62 @@ class MiniAppTests(MiniAppCase):
         self.assertFalse(result["can_follow_date"])
         self.api.schedule.side_effect = ApiError("Расписание недоступно.")
         await self.call("trips", 502, params=self.search)
+
+    async def test_calendar_boundaries_and_partial_failures(self):
+        day = now().date()
+
+        async def schedule(value, *args):
+            offset = (date.fromisoformat(value) - day).days
+            if offset == 3:
+                raise ApiError("Нет связи.")
+            if offset == 4:
+                return Schedule(trips=[])
+            return Schedule(
+                trips=[Trip(id=offset, date=value, time="10:00", free_places=2 - offset)]
+            )
+
+        self.api.schedule.side_effect = schedule
+        await self.call("calendar", 401, params=self.search, auth="")
+        await self.call("calendar", 422, params={**self.search, "destination": "X"})
+        await self.call(
+            "calendar", 422, params={**self.search, "date": (day + timedelta(days=31)).isoformat()}
+        )
+        self.api.schedule.assert_not_awaited()
+        await self.call("trips", params=self.search)
+        items = await self.call("calendar", params=self.search)
+        self.assertEqual(len(items), 7)
+        self.assertEqual(
+            [it["status"] for it in items[:4]], ["available", "full", "unknown", "empty"]
+        )
+        self.assertEqual(items[0]["max_places"], 1)
+        self.assertEqual(self.api.schedule.await_count, 7)
+        await self.call("calendar", params=self.search)
+        self.assertEqual(self.api.schedule.await_count, 8)  # Only the failed day retries.
+        await self.call("trips", params=self.search)
+        self.assertEqual(self.api.schedule.await_count, 9)
+        last = (day + timedelta(days=30)).isoformat()
+        result = await self.call("calendar", params={**self.search, "date": last})
+        self.assertEqual([d["date"] for d in result], [last])
+
+    async def test_simultaneous_calendars_share_bounded_requests(self):
+        running = peak = 0
+
+        async def schedule(*args):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.02)
+            running -= 1
+            return Schedule(trips=[])
+
+        self.api.schedule.side_effect = schedule
+        first, second = await asyncio.gather(
+            self.call("calendar", params=self.search),
+            self.call("calendar", params=self.search, auth=signed(43)),
+        )
+        self.assertEqual(first, second)
+        self.assertEqual(self.api.schedule.await_count, 7)
+        self.assertEqual(peak, 3)
 
     async def test_subscription_owner_and_revalidation(self):
         for invalid in ({"places": 5}, {"user_id": 43}, {"date": "2026-02-31"}):
@@ -344,3 +409,48 @@ class AccountTests(MiniAppCase):
         await redis.delete(key)
         await self.call("orders/confirm", 409, method="POST", json=body)
         self.api.create.assert_not_called()
+
+    async def test_notification_reference_is_scoped_to_telegram_user(self):
+        ref = await self.actions.save(42, Journey(**self.selection))
+        path = "notifications/" + ref
+        await self.call(path, 401, auth="")
+        await self.call(path, 410, auth=signed(43))
+        await self.call("notifications/bad", 410)
+        self.assertEqual(await self.call(path), self.selection)
+        expired = Journey(**{**self.selection, "date": "2020-01-01"})
+        await self.call("notifications/" + await self.actions.save(42, expired), 410)
+        self.api.create.assert_not_awaited()
+
+    async def test_next_ticket_is_private_and_future_only(self):
+        self.assertEqual(await self.call("tickets/next"), {"ticket": None})
+        self.api.tickets.assert_not_awaited()
+        await self.login()
+        base = Ticket(
+            id=7,
+            date=self.day,
+            time="9:15:00",
+            city_1="Минск",
+            city_2="Слоним",
+            closed=0,
+            status=1,
+            driver={"phone": "375000000000"},
+            station_1={"name": "Вокзал"},
+        )
+        self.api.tickets.return_value = [
+            base.model_copy(update=change)
+            for change in (
+                {"time": "11:10"},
+                {"time": "07:00", "closed": 1},
+                {"date": "2020-01-01"},
+                {"time": "08:20", "status": 0},
+                {"time": "08:30", "status": 5},
+                {"time": "bad"},
+                {},
+            )
+        ]
+        self.assertEqual(
+            await self.call("tickets/next"),
+            {"ticket": {**self.search, "time": "09:15", "pickup": "Вокзал"}},
+        )
+        self.api.tickets.assert_awaited_once_with("private-token", "booking")
+        self.assertEqual(await self.call("tickets/next", auth=signed(43)), {"ticket": None})

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from datetime import date as Date
 from datetime import timedelta
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ConfigDict
 
 from app import __version__
+from app.availability import Availability
 from app.messages.formatter import trip_buttons, trip_card
 from app.utils import dbworker as db
 from app.utils.actions import Actions
@@ -32,7 +34,7 @@ from app.utils.data_requests import (
     Prosta,
     UncertainResult,
 )
-from app.utils.date_strings import now
+from app.utils.date_strings import expired, now
 from app.web_account import Form, account_router
 from config.storage import create_storage
 
@@ -65,6 +67,7 @@ def telegram_user(token: str, authorization: str) -> int:
 
 def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, dist: Path = DIST):
     app = FastAPI(openapi_url=None)
+    availability = Availability(api)
     routes = {}
     refresh_at = 0
 
@@ -121,13 +124,37 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
             refresh_at = time.monotonic() + 300
         return list(routes.values())
 
-    async def schedule(departure: str, destination: str, date: str):
-        date = Date.fromisoformat(date)
-        if not 0 <= (date - now().date()).days <= 30:
+    async def validate_route(departure: str, destination: str, date: Date):
+        today = now().date()
+        if not 0 <= (date - today).days <= 30:
             raise HTTPException(422, "Выберите дату в пределах ближайших 30 дней.")
         if (departure, destination) not in await directions():
             raise HTTPException(422, "Выберите маршрут из списка.")
-        return await api.schedule(date.isoformat(), departure, destination)
+        return today + timedelta(days=30)
+
+    async def schedule(departure: str, destination: str, date: str):
+        await validate_route(departure, destination, Date.fromisoformat(date))
+        result = await api.schedule(date, departure, destination)
+        availability.remember(date, departure, destination, result)
+        return result
+
+    @app.get("/api/calendar")
+    async def calendar(uid: UserID, departure: str, destination: str, date: Date):
+        last = await validate_route(departure, destination, date)
+        return await availability.week(date, last, departure, destination)
+
+    @app.get("/api/notifications/{ref}")
+    async def open_notification(uid: UserID, ref: str):
+        stale = HTTPException(410, "Ссылка устарела. Выберите рейс в расписании.")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{12}", ref):
+            raise stale
+        try:
+            journey = await actions.load(uid, ref)
+        except ApiError:
+            raise stale from None
+        if expired(journey.date, journey.time):
+            raise stale
+        return journey
 
     @app.get("/api/routes")
     async def get_routes(uid: UserID):

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { Spinner } from '@telegram-apps/telegram-ui'
 import { RefreshCw } from 'lucide-react'
 import { request } from './api'
 export function useData<T>(
@@ -25,20 +24,34 @@ export function useData<T>(
   return path && state?.key === key ? state : {}
 }
 
-export function Status({ error, retry }: { error?: string; retry: () => void }) {
+export function Status({
+  error,
+  retry,
+  rows = 2,
+}: {
+  error?: string
+  retry: () => void
+  rows?: number
+}) {
+  if (!error)
+    return (
+      <div className="skeletons" role="status" aria-label="Загрузка" aria-busy="true">
+        {Array.from({ length: rows }, (_, i) => (
+          <div className="skeleton" key={i}>
+            <span className="shimmer" />
+            <span className="shimmer" />
+            <span className="shimmer" />
+          </div>
+        ))}
+      </div>
+    )
   return (
     <div className="empty" role="status">
-      {error ? (
-        <>
-          <p>{error}</p>
-          <button className="action" onClick={retry}>
-            <RefreshCw />
-            Повторить
-          </button>
-        </>
-      ) : (
-        <Spinner size="m" />
-      )}
+      <p>{error}</p>
+      <button className="action" onClick={retry}>
+        <RefreshCw />
+        Повторить
+      </button>
     </div>
   )
 }

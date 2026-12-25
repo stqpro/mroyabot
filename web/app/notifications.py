@@ -26,7 +26,7 @@ async def scan(api, include_dates=False):
     await asyncio.gather(*(check(*args) for args in await db.routes(include_dates)))
 
 
-async def deliver(bot, actions):
+async def deliver(bot, actions, webapp_url=None):
     """Single scheduler instance. Only acknowledge the subscription after Telegram accepts the send."""
     for item in await db.due(int(time.time())):
         if expired(item.day, item.time):
@@ -34,8 +34,8 @@ async def deliver(bot, actions):
             continue
         try:
             journey = item.journey()
-            ref = await actions.save(item.user_id, journey) if item.time else ""
-            text, markup = notification(journey, ref)
+            ref = await actions.save(item.user_id, journey) if item.time or webapp_url else ""
+            text, markup = notification(journey, ref, webapp_url)
             # The user may have unsubscribed while earlier items were sent.
             if not await db.still_pending(item.id):
                 continue
