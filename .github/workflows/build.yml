@@ -122,6 +122,7 @@ jobs:
           import sys
           import bot
           from app.miniapp import DIST
+          assert (DIST / "launch" / "mroyabot.svg").read_bytes()
           assert (DIST / "index.html").is_file() and list((DIST / "assets").glob("*.js"))
           assert bot.__version__ == sys.argv[1]
           asyncio.run(bot.db.initialize(bot.load_config().database_path))

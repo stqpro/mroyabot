@@ -68,8 +68,11 @@ async def following(message: Message):
     items = await db.subscriptions(message.chat.id)
     if not items:
         await message.answer("Отслеживаемые рейсы и даты не найдены.")
+    preferences = await db.preferences(message.chat.id)
     for item in items:
         title = f"Нужно мест — {item.places}" if item.time else "Ожидается открытие бронирования"
+        if item.paused or not preferences["seats" if item.time else "dates"]:
+            title += " · На паузе"
         action = Remove(key=item.id, is_date=not item.time)
         await message.answer(
             f"{route(item.journey())}\n{title}", reply_markup=inline([button("Удалить", action)])

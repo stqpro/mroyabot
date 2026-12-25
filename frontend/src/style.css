@@ -90,8 +90,6 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.04em }
 .empty p { color: var(--muted); margin: 10px auto; max-width: 370px }
 .empty .action { margin-top: 16px }
 .subscriptions { padding: 8px }
-.subscriptions .row { grid-template-columns: 42px 1fr 42px; border: 0; box-shadow: none }
-.subscriptions .row + .row { border-top: 1px solid var(--line) }
 .subscriptions small { margin-top: 5px }
 .subscriptions .empty { border: none; box-shadow: none }
 dialog { background: var(--surface); color: var(--text); padding: 0; border: 0; border-radius: 24px; width: min(430px, 95vw); max-width: none }
@@ -142,7 +140,6 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .seats { font-size: 11px; padding: 6px 8px; gap: 5px }
   .row .action { padding: 12px 6px; font-size: 12px; border-radius: 11px; gap: 4px }
   .action svg, .seats svg { width: 15px; height: 15px }
-  .subscriptions .row { gap: 8px; padding-inline: 5px; grid-template-columns: 33px 1fr 42px }
   dialog { width: 100%; border-radius: 24px 24px 0 0; margin: auto 0 0 }
   .sheet { padding: 24px 20px calc(22px + env(safe-area-inset-bottom)) }
 }
@@ -305,4 +302,37 @@ nav b { position: absolute; top: 3px; left: calc(50% + 6px); outline: 2px solid 
   .timing small { font-size: 10px }
   .periods button { padding-inline: 9px }
   .trip-tools .action { padding-inline: 4px; font-size: 11px }
+}
+
+.preferences { border-top: 1px solid var(--line); margin-top: 18px; padding: 18px 4px }
+.preferences h2, .watch-list h3 { display: flex; align-items: center; gap: 9px }
+.preferences h2 { font-size: 20px; margin-bottom: 5px }
+.preferences h2 svg, .watch-list h3 svg, .booking-state { color: var(--accent) }
+.preferences fieldset { border: none; padding: 0; margin: 20px 0; min-width: 0 }
+.preferences legend { font-size: 14px; color: var(--muted); font-weight: 750; padding: 0 0 4px }
+.preferences [role=switch] { justify-content: space-between; text-align: left; width: 100%; font-size: 14px;
+  min-height: 48px; font-weight: 650; border-bottom: 1px solid var(--line); padding-block: 6px }
+.preferences [role=switch] span { flex-shrink: 0; width: 44px; height: 26px; background: var(--muted); border-radius: 20px; padding: 3px }
+.preferences [role=switch] span::after { display: block; content: ''; width: 20px; height: 20px; background: white; border-radius: 50% }
+.preferences [aria-checked=true] span { background: #2564eb }
+.preferences [aria-checked=true] span::after { transform: translateX(18px) }
+.ticket[data-highlight=true] { box-shadow: inset 0 0 0 2px var(--accent) }
+.watch-list { display: grid; padding: 6px; gap: 18px }
+.watch-list h3 { padding: 5px 3px; margin: 0; font-size: 17px }
+.watch-list h3 span { margin-left: auto; font-size: 12px; color: var(--accent); background: var(--tint); padding: 4px 10px; border-radius: 12px }
+.watch-card { border-radius: 15px; background: var(--subtle); padding: 12px 15px; margin-top: 9px }
+.watch-route { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; font-size: 17px; font-weight: 800; overflow-wrap: anywhere }
+.watch-route svg { color: var(--accent); width: 17px }
+.watch-card .icon { width: 36px; height: 36px }
+.watch-date { color: var(--accent); font-size: 14px; font-weight: 700 }
+.watch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px }
+.watch-actions select { border-radius: 10px; color: var(--text); font-weight: 700; font-size: 14px; padding: 8px 6px }
+.watch-actions button:last-child { margin-left: auto }
+@media(max-width:680px) {
+  .watch-card { padding: 8px 11px }
+  .watch-list { padding: 4px 2px }
+  .watch-list h3,.watch-route { font-size: 15px }
+  .watch-actions { column-gap: 9px }
+  .watch-actions select { font-size: 12px; padding-inline: 3px }
+  .watch-actions .link { gap: 4px }
 }

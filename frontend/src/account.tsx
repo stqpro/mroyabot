@@ -59,7 +59,7 @@ function Login({ done }: { done: () => void }) {
       <small>
         {sent
           ? 'Код отправлен на ' + phone + '. Он действует 5 минут.'
-          : 'Передадим номер prosta.by для отправки SMS. Вход действует и в чате с ботом.'}
+          : 'Передадим номер prosta.by для отправки SMS. Вход действует и в чате. Бот сохраняет данные о поездках до отправления для напоминаний.'}
       </small>
       {sent ? (
         <label>
@@ -206,6 +206,8 @@ type Ticket = Journey & {
   id: number
   time: string
   cancelled: boolean
+  awaiting: boolean
+  highlight?: boolean
   price: number | string | null
   pickup: string
   dropoff: string
@@ -217,12 +219,14 @@ const modes = { booking: 'Предстоящие', reserve: 'Резерв', arch
 
 export function Trips({
   mode,
+  ticketRef,
   change,
   routes,
   search,
   reverse,
 }: {
   mode: TicketMode
+  ticketRef: string
   change: (m: TicketMode) => void
   routes: Route[]
   search: (r?: Route) => void
@@ -240,7 +244,10 @@ export function Trips({
         }
       : undefined,
   )
-  const { data, error: loadError } = useData<Ticket[]>('tickets?mode=' + mode, revision)
+  const { data, error: loadError } = useData<Ticket[]>(
+    'tickets?mode=' + mode + (ticketRef ? '&ref=' + encodeURIComponent(ticketRef) : ''),
+    revision,
+  )
   const refresh = () => {
     setRevision((v) => v + 1)
     setConfirm(undefined)
@@ -285,6 +292,9 @@ export function Trips({
           {error}
         </span>
       )}
+      {ticketRef && data && !data.some((t) => t.highlight) && (
+        <small role="status">Ссылка устарела или поездка недоступна.</small>
+      )}
       {!data ? (
         <Status error={loadError} retry={refresh} />
       ) : !data.length ? (
@@ -303,7 +313,7 @@ export function Trips({
         </div>
       ) : (
         data.map((t) => (
-          <article key={t.id} className="ticket stack">
+          <article key={t.id} className="ticket stack" data-highlight={t.highlight}>
             <div className="line">
               <strong>
                 {dayLabel(t.date, { day: 'numeric', month: 'long', year: 'numeric' })} · {t.time}
@@ -313,6 +323,11 @@ export function Trips({
             <h2>
               {t.departure} → {t.destination}
             </h2>
+            {mode === 'booking' && (
+              <small className="booking-state">
+                {t.awaiting ? 'Ожидает подтверждения' : 'Поездка подтверждена'}
+              </small>
+            )}
             {(t.pickup || t.dropoff) && (
               <small>
                 {t.pickup || t.departure} → {t.dropoff || t.destination}

@@ -1,12 +1,22 @@
 """One row per active subscription. A pending notification lives in that same row."""
 
 import asyncio
+import json
+import logging
 import time
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 
-from peewee import BigIntegerField, BooleanField, IntegerField, Model, SqliteDatabase, TextField
+from peewee import (
+    BigIntegerField,
+    BooleanField,
+    IntegerField,
+    Model,
+    PeeweeException,
+    SqliteDatabase,
+    TextField,
+)
 
 from .data_requests import Journey, Trip
 from .date_strings import now
@@ -28,6 +38,8 @@ class Subscription(Model):
     pending = BigIntegerField(null=True)
     attempts = IntegerField(default=0)
     retry_at = BigIntegerField(default=0)
+    paused = BooleanField(default=False)
+    checked_at = BigIntegerField(null=True)
 
     class Meta:
         database = database
@@ -42,6 +54,44 @@ class Subscription(Model):
             places=self.places,
             trip_id=self.pending,
         )
+
+
+class Preference(Model):
+    user_id = BigIntegerField(primary_key=True)
+    seats = BooleanField(default=True)
+    dates = BooleanField(default=True)
+    options = TextField(default="{}")
+
+    class Meta:
+        database = database
+
+
+class Monitor(Model):
+    user_id = BigIntegerField(primary_key=True)
+    version = TextField(default=lambda: uuid4().hex)
+    snapshot = TextField(default="{}")
+    denied = BooleanField(default=False)
+    checked_at = BigIntegerField(default=0)
+    retry_at = BigIntegerField(default=0)
+
+    class Meta:
+        database = database
+
+
+class Alert(Model):
+    id = TextField(primary_key=True, default=lambda: uuid4().hex)
+    user_id = BigIntegerField(index=True)
+    ticket = BigIntegerField()
+    kind = TextField()
+    message = TextField()
+    delivered = BooleanField(default=False)
+    reserve = BooleanField(default=False)
+    expires = BigIntegerField()
+    attempts = IntegerField(default=0)
+    retry_at = BigIntegerField(default=0)
+
+    class Meta:
+        database = database
 
 
 class SavedRoute(Model):
@@ -74,8 +124,18 @@ async def initialize(path: str):
     def setup():
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         database.init(path)
-        with database.connection_context():
-            database.create_tables([Subscription, SavedRoute], safe=True)
+        # Both containers may start together. Acquire the write lock before inspecting columns.
+        with database.connection_context(), database.atomic("IMMEDIATE"):
+            database.create_tables(
+                [Subscription, SavedRoute, Preference, Monitor, Alert], safe=True
+            )
+            columns = {c.name for c in database.get_columns("subscription")}
+            if "paused" not in columns:
+                database.execute_sql(
+                    "ALTER TABLE subscription ADD COLUMN paused INTEGER NOT NULL DEFAULT 0"
+                )
+            if "checked_at" not in columns:
+                database.execute_sql("ALTER TABLE subscription ADD COLUMN checked_at INTEGER")
 
     await asyncio.to_thread(setup)
 
@@ -90,10 +150,12 @@ def follow(user_id: int, journey: Journey) -> str:
         "time": journey.time,
     }
     with database.atomic("IMMEDIATE"):
+        muted = not options(user_id)["seats" if journey.time else "dates"]
+        notice = "Подписка сохранена. Включите уведомления в профиле."
         existing = Subscription.get_or_none(**fields)
         if existing:
-            if existing.places == journey.places:
-                return "Уже отслеживается."
+            if existing.places == journey.places and not existing.paused:
+                return notice if muted else "Уже отслеживается."
             # A new identity prevents an in-flight delivery from closing a new subscription.
             existing.delete_instance()
         kind = (Subscription.time != "") if journey.time else (Subscription.time == "")
@@ -101,7 +163,7 @@ def follow(user_id: int, journey: Journey) -> str:
         if count >= (7 if journey.time else 3):
             return FOLLOW_LIMIT
         Subscription.create(**fields, places=journey.places)
-    return "Отслеживание включено."
+    return notice if muted else "Отслеживание включено."
 
 
 @query
@@ -145,58 +207,161 @@ def clear_expired():
     ).execute()
 
 
+DEFAULTS = {
+    "seats": True,
+    "dates": True,
+    "before_1440": True,
+    "before_180": False,
+    "before_60": True,
+    "before_30": False,
+    "confirmation": True,
+    "cancellation": True,
+    "reschedule": True,
+    "vehicle": True,
+    "driver": True,
+}
+
+
+def options(uid):
+    row = Preference.get_or_none(Preference.user_id == uid)
+    if row is None:
+        return DEFAULTS.copy()
+    return {**DEFAULTS, **json.loads(row.options), "seats": row.seats, "dates": row.dates}
+
+
+def tracks_tickets(values):
+    return any(enabled for key, enabled in values.items() if key not in ("seats", "dates"))
+
+
 @query
-def routes(include_dates: bool):
+def preferences(uid, update=None):
+    if not update:
+        return options(uid)
+    with database.atomic("IMMEDIATE"):
+        previous = options(uid)
+        values = previous | update
+        Preference.replace(
+            user_id=uid,
+            seats=values["seats"],
+            dates=values["dates"],
+            options=json.dumps({k: v for k, v in values.items() if k not in ("seats", "dates")}),
+        ).execute()
+        for key, enabled in update.items():
+            if enabled:
+                continue
+            if key in ("dates", "seats"):
+                kind = Subscription.time == "" if key == "dates" else Subscription.time != ""
+                Subscription.update(pending=None, attempts=0, retry_at=0).where(
+                    Subscription.user_id == uid, kind
+                ).execute()
+            else:
+                Alert.delete().where(Alert.user_id == uid, Alert.kind == key).execute()
+        if not tracks_tickets(values):
+            Monitor.delete().where(Monitor.user_id == uid).execute()
+        elif not tracks_tickets(previous):
+            # The worker discards empty registrations if there is no active session.
+            Monitor.insert(user_id=uid).on_conflict_ignore().execute()
+        return values
+
+
+@query
+def edit_subscription(uid, key, places=None, paused=None):
+    with database.atomic("IMMEDIATE"):
+        row = Subscription.get_or_none(user_id=uid, id=key)
+        if not row or (places is not None and not row.time):
+            return False
+        if places is not None:
+            row.places = places
+        if paused is not None:
+            row.paused = paused
+        row.pending = None
+        row.attempts = row.retry_at = 0
+        row.save()
+        return True
+
+
+def enabled(dates=True, seats=True):
+    def allowed(field):
+        return Subscription.user_id.not_in(Preference.select(Preference.user_id).where(field == 0))
+
+    date_condition = (Subscription.time == "") & allowed(Preference.dates)
+    seat_condition = (Subscription.time != "") & allowed(Preference.seats)
+    kind = (
+        (date_condition | seat_condition)
+        if dates and seats
+        else date_condition
+        if dates
+        else seat_condition
+    )
+    return (Subscription.paused == 0) & kind
+
+
+@query
+def routes(include_dates: bool, include_seats=True):
     rows = Subscription.select(
         Subscription.day, Subscription.departure, Subscription.destination
-    ).where(Subscription.pending.is_null())
-    if not include_dates:
-        rows = rows.where(Subscription.time != "")
+    ).where(Subscription.pending.is_null(), enabled(include_dates, include_seats))
     return list(rows.distinct().tuples())
 
 
 @query
-def enqueue(day, departure, destination, trips: list[Trip], include_dates: bool):
+def enqueue(
+    day, departure, destination, trips: list[Trip], include_dates: bool, include_seats=True
+):
     match = (
         (Subscription.day == day)
         & (Subscription.departure == departure)
         & (Subscription.destination == destination)
         & Subscription.pending.is_null()
+        & enabled(include_dates, include_seats)
     )
     with database.atomic("IMMEDIATE"):
+        Subscription.update(checked_at=int(time.time())).where(match).execute()
         if include_dates and trips:
             Subscription.update(pending=0).where(match, Subscription.time == "").execute()
-        for trip in trips:
-            if trip.date == day and trip.free_places > 0:
-                Subscription.update(pending=trip.id).where(
-                    match, Subscription.time == trip.time, Subscription.places <= trip.free_places
-                ).execute()
+        if include_seats:
+            for trip in trips:
+                if trip.date == day and trip.free_places > 0:
+                    Subscription.update(pending=trip.id).where(
+                        match,
+                        Subscription.time == trip.time,
+                        Subscription.places <= trip.free_places,
+                    ).execute()
 
 
 @query
 def due(timestamp: int):
     return list(
         Subscription.select()
-        .where(Subscription.pending.is_null(False), Subscription.retry_at <= timestamp)
+        .where(enabled(), Subscription.pending.is_null(False), Subscription.retry_at <= timestamp)
         .order_by(Subscription.retry_at, Subscription.id)
         .limit(100)
     )
 
 
-@query
-def still_pending(key):
+def pending_match(item):
     return (
-        Subscription.select()
-        .where(Subscription.id == key, Subscription.pending.is_null(False))
-        .exists()
+        enabled()
+        & (Subscription.id == item.id)
+        & (Subscription.pending == item.pending)
+        & (Subscription.places == item.places)
     )
 
 
 @query
-def defer(key, timestamp):
-    Subscription.update(attempts=Subscription.attempts + 1, retry_at=timestamp).where(
-        Subscription.id == key
-    ).execute()
+def still_pending(item):
+    return Subscription.select().where(pending_match(item)).exists()
+
+
+@query
+def finish_delivery(item, retry=None):
+    # A user can pause or edit the subscription while Telegram is answering.
+    if retry is None:
+        Subscription.delete().where(pending_match(item)).execute()
+    else:
+        Subscription.update(attempts=Subscription.attempts + 1, retry_at=retry).where(
+            pending_match(item)
+        ).execute()
 
 
 @query
@@ -236,3 +401,47 @@ def clear_history(uid: int):
     with database.atomic("IMMEDIATE"):
         SavedRoute.delete().where(SavedRoute.user_id == uid, ~SavedRoute.favorite).execute()
         SavedRoute.update(last_used=0).where(SavedRoute.user_id == uid).execute()
+
+
+@query
+def watch(uid, *, reset=False, refresh=False):
+    """No carrier credentials are copied out of the existing Redis session."""
+    with database.atomic("IMMEDIATE"):
+        if reset:
+            Alert.delete().where(Alert.user_id == uid, Alert.delivered == 0).execute()
+            Monitor.delete().where(Monitor.user_id == uid).execute()
+        if not tracks_tickets(options(uid)):
+            return
+        Monitor.insert(user_id=uid).on_conflict_ignore().execute()
+        if refresh:
+            Monitor.update(version=uuid4().hex, retry_at=0).where(Monitor.user_id == uid).execute()
+
+
+@query
+def forget(uid, ticket=None):
+    with database.atomic("IMMEDIATE"):
+        if ticket is None:
+            Alert.delete().where(Alert.user_id == uid).execute()
+            Monitor.delete().where(Monitor.user_id == uid).execute()
+            return
+        Alert.delete().where(Alert.user_id == uid, Alert.ticket == ticket).execute()
+        row = Monitor.get_or_none(user_id=uid)
+        if row:
+            snapshot = json.loads(row.snapshot)
+            snapshot.pop(str(ticket), None)
+            row.snapshot = json.dumps(snapshot)
+            row.version = uuid4().hex
+            row.save()
+
+
+async def after_order(uid, cancelled=None):
+    """A local monitoring failure must not mask a completed carrier transaction."""
+    try:
+        if cancelled is None:
+            await watch(uid, refresh=True)
+        else:
+            await forget(uid, cancelled)
+    except PeeweeException as exc:
+        logging.getLogger(__name__).warning(
+            "Ticket tracking update failed (%s)", type(exc).__name__
+        )

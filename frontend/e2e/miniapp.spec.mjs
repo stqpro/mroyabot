@@ -77,7 +77,7 @@ async function login(page, phone) {
 test('notification opens exact trip, Telegram back, booking, reverse search and cancellation', async ({
   page,
 }) => {
-  const { day } = await open(page, 'trip')
+  const { day, ticket } = await open(page, 'trip')
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('09:00')
   await expect(dialog.locator('.counter b')).toHaveText('2')
@@ -96,6 +96,8 @@ test('notification opens exact trip, Telegram back, booking, reverse search and 
   expect(await page.evaluate(() => Telegram.WebApp.buzz)).toContain('success')
   await button(page, 'Мои поездки').click()
   await expect(button(page, 'Отменить бронь')).toBeVisible()
+  await page.goto('/?' + ticket)
+  await expect(page.locator('.ticket[data-highlight=true]')).toContainText('09:00')
   await button(page, 'В календарь').click()
   await expect(page.getByText(/Файл .ics отправлен/)).toBeVisible()
   await button(page, 'Поделиться').click()
@@ -153,7 +155,7 @@ test('weekly calendar, partial outage, last day, date notification and subscript
   await button(page, 'Отслеживать').click()
   await button(page, 'Готово').click()
   await page.locator('nav button').filter({ hasText: 'Подписки' }).click()
-  await expect(page.getByText(/Открытие бронирования/)).toBeVisible()
+  await expect(page.getByText(/Открытие продаж/)).toBeVisible()
   await button(page, 'Удалить подписку').click()
   await button(page.getByRole('dialog'), 'Удалить подписку').click()
   await button(page, 'Готово').click()
@@ -294,4 +296,68 @@ test('next date respects seats and evening across weeks and stops at the last da
   await expect(page.getByText(/подходящих мест не найдено/)).toBeVisible()
   expect(searches).toHaveLength(5)
   expect(searches.every((s) => s.get('earliest') === '18:00')).toBe(true)
+})
+
+test('edit and pause a watch, mute a category and persist reminder choices', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 })
+  await open(page, 'full')
+  await button(page, 'Отслеживать').click()
+  await button(page, 'Готово').click()
+  const watches = () => page.locator('nav button').filter({ hasText: 'Подписки' }).click()
+  await watches()
+  await expect(page.getByText('1 из 7')).toBeVisible()
+  await expect(page.getByText('0 из 3')).toBeVisible()
+  await expect(page.getByText(/Интервал 3 мин/)).toBeVisible()
+  await page.getByLabel('Нужно мест').selectOption('3')
+  await expect(page.getByLabel('Нужно мест')).toHaveValue('3')
+  await button(page, 'Приостановить').click()
+  await expect(button(page, 'Возобновить')).toBeVisible()
+  await button(page, 'Возобновить').click()
+  await expect(button(page, 'Приостановить')).toBeVisible()
+  await button(page, 'Профиль').click()
+  const setting = (name) => page.getByRole('switch', { name, exact: true })
+  await expect(setting('За час')).toBeChecked()
+  await expect(setting('За 3 часа')).not.toBeChecked()
+  await setting('За 3 часа').click()
+  await expect(setting('За 3 часа')).toBeChecked()
+  await setting('Свободные места').click()
+  await expect(setting('Свободные места')).not.toBeChecked()
+  await watches()
+  await expect(button(page, 'Включить в профиле')).toBeVisible()
+  await button(page, 'Включить в профиле').click()
+  await expect(setting('За 3 часа')).toBeChecked()
+  await setting('Свободные места').click()
+  await expect(setting('Свободные места')).toBeChecked()
+  await watches()
+  await expect(page.getByLabel('Нужно мест')).toHaveValue('3')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await button(page, 'Расписание').click()
+  await expect(page.locator('.departure').nth(2)).toContainText('Слежу')
+})
+
+test('launch icon renders while Telegram is loading and disappears after mount', async ({ page }) => {
+  let resume
+  const gate = new Promise((resolve) => {
+    resume = resolve
+  })
+  await page.route('https://telegram.org/**', async (route) => {
+    await gate
+    await route.fulfill({ contentType: 'text/javascript', body: '' })
+  })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto('/', { waitUntil: 'commit' })
+  try {
+    await expect(page.locator('#root:empty')).toHaveCSS('background-color', 'rgb(16, 23, 37)')
+    expect(
+      await page.locator('#root').evaluate((el) => getComputedStyle(el, '::before').maskImage),
+    ).toContain('mroyabot.svg')
+    for (const icon of ['mroyabot', 'route', 'express']) {
+      const response = await page.request.get('/launch/' + icon + '.svg')
+      expect(response.headers()['content-type']).toContain('image/svg+xml')
+    }
+  } finally {
+    resume()
+  }
+  await expect(page.getByText('Откройте МрояБот в Telegram')).toBeVisible()
+  await expect(page.locator('#root:empty')).toHaveCount(0)
 })

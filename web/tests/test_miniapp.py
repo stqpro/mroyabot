@@ -20,6 +20,8 @@ import uvicorn
 from aiogram.fsm.storage.base import StorageKey
 
 from app.miniapp import create_app
+from app.notifications import deliver
+from app.ticket_alerts import monitor
 from app.utils import dbworker as db
 from app.utils.actions import Actions
 from app.utils.config_reader import ConfigurationError, load_config
@@ -252,6 +254,28 @@ class MiniAppTests(MiniAppCase):
         await self.call(path, method="DELETE")
         self.assertEqual(await db.subscriptions(42), [])
 
+    async def test_edit_pause_and_preferences(self):
+        await self.call("subscriptions", method="POST", json=self.selection)
+        (item,) = await self.call("subscriptions")
+        path = "subscriptions/" + item["id"]
+        self.assertEqual(item["interval"], 3)
+        await self.call(path, 404, auth=signed(43), method="PATCH", json={"places": 3})
+        for invalid in [{"places": 0}, {"places": 5}, {"places": True}, {"user_id": 42}, {}]:
+            await self.call(path, 422, method="PATCH", json=invalid)
+        await self.call(path, method="PATCH", json={"places": 3, "paused": True})
+        (updated,) = await self.call("subscriptions")
+        self.assertTrue(updated["paused"])
+        self.assertEqual((updated["id"], updated["places"]), (item["id"], 3))
+        await self.call("preferences", 401, auth="")
+        for invalid in [{"dates": 1}, {"invalid": False}, {}]:
+            await self.call("preferences", 422, method="PATCH", json=invalid)
+        await self.call("preferences", method="PATCH", json={"seats": False})
+        (muted,) = await self.call("subscriptions")
+        self.assertTrue(muted["muted"])
+        self.assertTrue((await self.call("preferences", auth=signed(43)))["seats"])
+        await self.call(path, method="PATCH", json={"paused": False})
+        self.assertFalse((await self.call("subscriptions"))[0]["paused"])
+
     async def test_follow_date(self):
         await self.call("subscriptions", 409, method="POST", json=self.search)
         self.api.schedule.return_value = Schedule(trips=[])
@@ -259,6 +283,8 @@ class MiniAppTests(MiniAppCase):
         await self.call("subscriptions", method="POST", json=self.search)
         (item,) = await self.call("subscriptions")
         self.assertEqual(item["time"], "")
+        self.assertEqual(item["interval"], 5)
+        await self.call("subscriptions/" + item["id"], 404, method="PATCH", json={"places": 1})
         await self.call(f"subscriptions/{item['id']}?is_date=true", method="DELETE")
         today = {**self.search, "date": now().date().isoformat()}
         await self.call("subscriptions", 409, method="POST", json=today)
@@ -310,6 +336,36 @@ class AccountTests(MiniAppCase):
 
     async def login(self):
         await self.storage.set_data(self.key, {"token": "private-token"})
+
+    async def test_login_monitor_deliver_and_open_without_extending_session(self):
+        await self.call("auth/sms", method="POST", json={"phone": "375291234567"})
+        await self.call("auth/verify", method="POST", json={"code": "0012"})
+        key = self.storage.key_builder.build(self.key, "data")
+        await self.storage.redis.expire(key, 120)
+        due = now() + timedelta(hours=1)
+        ticket = Ticket(
+            id=77,
+            city_1="Минск",
+            city_2="Слоним",
+            date=due.date().isoformat(),
+            time=due.strftime("%H:%M"),
+            status=2,
+            closed=0,
+        )
+        self.api.all_tickets.return_value = [ticket]
+        await monitor(self.api, self.storage, self.bot.id)
+        self.api.all_tickets.assert_awaited_once_with("private-token")
+        self.assertLessEqual(await self.storage.redis.ttl(key), 120)
+        for _ in range(2):
+            await deliver(self.bot, self.actions, "https://test.invalid")
+        self.bot.send_message.assert_awaited_once()
+        sent = self.bot.send_message.await_args
+        self.assertIn("через час", sent.args[1])
+        link = sent.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url
+        self.api.tickets.return_value = [ticket]
+        (row,) = await self.call("tickets?mode=booking&ref=" + link.split("ticket=")[1])
+        self.assertTrue(row["highlight"])
+        await self.call("auth/logout", method="POST")
 
     async def test_sms_shared_with_chat(self):
         self.assertEqual(await self.call("profile"), {"authenticated": False})
@@ -365,6 +421,12 @@ class AccountTests(MiniAppCase):
         ]
         (ticket,) = await self.call("tickets?mode=booking")
         self.assertEqual(ticket["vehicle"], "Ford")
+        ref = "a1b2c3d4e5f6"
+        path = "tickets?mode=booking&ref=" + ref
+        await self.storage.redis.set(f"{self.actions.prefix}:43:ticket:{ref}", "9", ex=300)
+        self.assertFalse((await self.call(path))[0].get("highlight"))
+        await self.storage.redis.set(f"{self.actions.prefix}:42:ticket:{ref}", "9", ex=300)
+        self.assertTrue((await self.call(path))[0]["highlight"])
         self.assertEqual(ticket["phone"], "+375290000000")
         self.assertNotIn("private", str(ticket))
         await self.call("tickets/archive/9", 422, method="DELETE")

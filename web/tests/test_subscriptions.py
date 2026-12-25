@@ -98,6 +98,26 @@ class Subscriptions(IsolatedAsyncioTestCase):
         self.assertFalse(await db.due(int(time.time())))
         self.assertEqual(await db.stats(), (1, 1))
 
+    async def test_edit_during_delivery_preserves_new_watch(self):
+        await db.preferences(42, {"seats": False})
+        self.assertIn("профиле", await db.follow(42, self.j))
+        await db.preferences(42, {"seats": True})
+        await scan(self.api)
+        (item,) = await db.subscriptions(42)
+
+        async def edit(*args, **kwargs):
+            await db.edit_subscription(42, item.id, places=3, paused=True)
+
+        sender = AsyncMock()
+        sender.send_message.side_effect = edit
+        await deliver(sender, self.actions)
+        sender.send_message.assert_awaited_once()
+        (changed,) = await db.subscriptions(42)
+        self.assertEqual(changed.places, 3)
+        self.assertTrue(changed.paused)
+        self.assertIsNone(changed.pending)
+        self.assertEqual(changed.checked_at, item.checked_at)
+
     async def test_unsubscribe_before_delivery(self):
         await db.follow(42, self.j)
         await scan(self.api)

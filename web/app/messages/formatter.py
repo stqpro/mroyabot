@@ -55,6 +55,8 @@ def ticket_text(t: Ticket):
     ]
     if t.status == 0:
         return "\n".join(lines + ["Поездка отменена."])
+    if not t.closed and t.status == 1:
+        lines.append("Ожидает подтверждения.")
     if t.price is not None:
         lines.append(f"Стоимость — {escape(str(t.price))} BYN")
     for label, station in (("Посадка", t.station_1), ("Высадка", t.station_2)):

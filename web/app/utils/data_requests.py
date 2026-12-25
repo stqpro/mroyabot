@@ -234,12 +234,15 @@ class Prosta:
         data = await self._request("/api/user.check", params={"personal_token": token})
         return self._parse(User, data.get("user"))
 
-    async def tickets(self, token, mode) -> list[Ticket]:
+    async def all_tickets(self, token) -> list[Ticket]:
         data = await self._request("/api/tickets.get", params={"personal_token": token})
-        tickets = self._parse(list[Ticket], data.get("tickets"))
+        return self._parse(list[Ticket], data.get("tickets"))
+
+    async def tickets(self, token, mode) -> list[Ticket]:
+        tickets = await self.all_tickets(token)
         if mode == "archive":
             return [t for t in tickets if t.closed == 1]
-        statuses = {"booking": (1, 2), "reserve": (5,)}[mode]
+        statuses = {"booking": (1, 2, 3), "reserve": (5,)}[mode]
         return [t for t in tickets if t.closed == 0 and t.status in statuses]
 
     async def _change_ticket(self, token, mode, path, *, journey=None, ticket_id=None, **kwargs):

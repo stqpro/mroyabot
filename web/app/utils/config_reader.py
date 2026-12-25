@@ -10,6 +10,27 @@ class ConfigurationError(ValueError):
 
 
 @dataclass(frozen=True)
+class Intervals:
+    seats: int = 3
+    dates: int = 5
+    delivery: int = 20
+
+    @classmethod
+    def load(cls):
+        def read(name, default, limit):
+            raw = os.getenv(name, str(default))
+            if not raw.isdecimal() or len(raw) > 5 or not 1 <= int(raw) <= limit:
+                raise ConfigurationError(f"Задайте {name} от 1 до {limit}.")
+            return int(raw)
+
+        return cls(
+            read("SEAT_CHECK_MINUTES", 3, 1440),
+            read("DATE_CHECK_MINUTES", 5, 1440),
+            read("DELIVERY_SECONDS", 20, 300),
+        )
+
+
+@dataclass(frozen=True)
 class Config:
     token: str = field(repr=False)
     admin_id: int
@@ -17,6 +38,7 @@ class Config:
     database_path: str
     proxy_token: bool
     webapp_url: str | None = None
+    intervals: Intervals = Intervals()
 
 
 def load_config() -> Config:
@@ -60,4 +82,5 @@ def load_config() -> Config:
         os.environ.get("DATABASE_PATH", "data/bot.db"),
         proxy_token,
         webapp_url,
+        Intervals.load(),
     )
