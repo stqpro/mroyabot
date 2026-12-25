@@ -1,5 +1,6 @@
 """Keep route details out of Telegram's 64-byte callback payload."""
 
+import json
 from contextlib import asynccontextmanager
 from secrets import token_urlsafe
 from typing import Literal
@@ -8,7 +9,7 @@ from aiogram.filters.callback_data import CallbackData
 from redis.asyncio import Redis
 
 from . import dbworker as db
-from .data_requests import ApiError, BookingDetails, Journey, Prosta, UncertainResult
+from .data_requests import ApiError, BookingDetails, Journey, Prosta, RangeJourney, UncertainResult
 from .date_strings import expired
 
 
@@ -46,7 +47,8 @@ class Actions:
         value = await self.redis.get(f"{self.prefix}:{uid}:choice:{ref}")
         if not value:
             raise ApiError("Кнопка устарела. Повтори поиск /find.")
-        return Journey.model_validate_json(value)
+        raw = json.loads(value)
+        return (RangeJourney if "until" in raw else Journey).model_validate(raw)
 
     @asynccontextmanager
     async def once(self, uid: int, operation: str, *, success_ttl: int | None = None):

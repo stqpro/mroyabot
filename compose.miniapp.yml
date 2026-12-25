@@ -7,5 +7,11 @@ services:
       file: docker-compose.yml
       service: web
     command: ["python", "-m", "app.miniapp"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/ready', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     ports:
       - "127.0.0.1:8080:8080"

@@ -122,6 +122,14 @@ test('notification opens exact trip, Telegram back, booking, reverse search and 
   await button(page, 'Отменить бронь').click()
   await button(page, 'Да, отменить').click()
   await expect(page.getByText('Нет предстоящих поездок')).toBeVisible()
+  await button(page, 'Архив').click()
+  const tel = page.locator('a[href^="tel:"]')
+  await expect(button(page, 'Показать номер')).toBeVisible()
+  await expect(tel).toHaveCount(0)
+  await button(page, 'Показать номер').click()
+  await expect(tel).toHaveAttribute('href', /375290000000$/)
+  await button(page, 'Скрыть номер').click()
+  await expect(tel).toHaveCount(0)
   await button(page, 'Поиск').click()
   await expect(card).toHaveCount(0)
 })
@@ -307,7 +315,7 @@ test('edit and pause a watch, mute a category and persist reminder choices', asy
   await watches()
   await expect(page.getByText('1 из 7')).toBeVisible()
   await expect(page.getByText('0 из 3')).toBeVisible()
-  await expect(page.getByText(/Интервал 1 мин/)).toBeVisible()
+  await expect(page.locator('.watch-card')).not.toContainText(/Интервал|Ожидает проверки|Проверено/)
   await page.getByLabel('Нужно мест').selectOption('3')
   await expect(page.getByLabel('Нужно мест')).toHaveValue('3')
   await button(page, 'Приостановить').click()
@@ -316,6 +324,7 @@ test('edit and pause a watch, mute a category and persist reminder choices', asy
   await expect(button(page, 'Приостановить')).toBeVisible()
   await button(page, 'Профиль').click()
   const setting = (name) => page.getByRole('switch', { name, exact: true })
+  await expect(setting('Смена водителя')).not.toBeChecked()
   await expect(setting('За час')).toBeChecked()
   await expect(setting('За 3 часа')).not.toBeChecked()
   await setting('За 3 часа').click()
@@ -370,4 +379,65 @@ test('launch icon renders while Telegram is loading and disappears after mount',
   }
   await expect(page.getByText('Откройте МрояБот в Telegram')).toBeVisible()
   await expect(page.locator('#root:empty')).toHaveCount(0)
+})
+
+test('track a range, validate the bounds, edit it and reopen the filtered schedule', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 })
+  await open(page, 'date')
+  await button(page, 'Отслеживать по времени').click()
+  const d = page.getByRole('dialog')
+  await button(d, 'Вечер').click()
+  await d.getByLabel('До включительно').fill('10:00')
+  await expect(button(d, 'Отслеживать')).toBeDisabled()
+  await button(d, 'Вечер').click()
+  await d.getByLabel('Нужно мест').selectOption('2')
+  expect(await d.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await button(d, 'Отслеживать').click()
+  await button(d, 'Готово').click()
+  await page.locator('nav button').filter({ hasText: 'Подписки' }).click()
+  await expect(page.locator('.watch-date')).toContainText('18:00–23:59')
+  await button(page, 'Изменить время').click()
+  await d.getByLabel('Отправление с').fill('13:00')
+  await button(d, 'Сохранить').click()
+  await button(d, 'Готово').click()
+  await expect(page.locator('.watch-date')).toContainText('13:00–23:59')
+  await button(page, 'Приостановить').click()
+  await expect(button(page, 'Возобновить')).toBeVisible()
+  await button(page, 'Расписание').click()
+  await expect(page.locator('.departure')).toHaveCount(1)
+  await expect(page.locator('.departure')).toContainText('14:30')
+})
+
+test('retain stale schedule until pull to refresh and persist appearance on reload', async ({
+  page,
+}) => {
+  await open(page, 'date')
+  await expect(page.locator('.next-label')).toBeVisible()
+  await page.route('**/api/trips?*', (r) => r.abort(), { times: 1 })
+  await button(page, 'Обновить расписание').click()
+  await expect(page.locator('.stale')).toBeVisible()
+  await expect(page.locator('.departure').first()).toBeDisabled()
+  await page.evaluate(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+    for (const [type, y] of [
+      ['touchstart', 10],
+      ['touchmove', 120],
+      ['touchend', 0],
+    ]) {
+      const touches = y
+        ? [new Touch({ identifier: 1, target: document.body, clientX: 25, clientY: y })]
+        : []
+      document.body.dispatchEvent(new TouchEvent(type, { touches, bubbles: true, cancelable: true }))
+    }
+  })
+  await expect(page.locator('.stale')).toHaveCount(0)
+  await expect(page.locator('.next-label')).toBeVisible()
+  await expect(page.locator('.departure').first()).toBeEnabled()
+  await button(page, 'Профиль').click()
+  await button(page, 'Тёмная').click()
+  await expect(page.locator('.app.dark')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.app.dark')).toBeVisible()
 })

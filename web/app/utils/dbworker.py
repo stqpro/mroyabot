@@ -19,10 +19,10 @@ from peewee import (
     fn,
 )
 
-from .data_requests import Journey, Trip
-from .date_strings import now
+from .data_requests import ApiError, Journey, RangeJourney, Trip
+from .date_strings import expired, now
 
-FOLLOW_LIMIT = "Можно отслеживать до семи рейсов и трёх дат."
+FOLLOW_LIMIT = "Лимит — семь подписок на места (рейсы и диапазоны) и три на открытие продаж."
 
 database = SqliteDatabase(None, pragmas={"journal_mode": "wal", "busy_timeout": 5000})
 
@@ -35,7 +35,9 @@ class Subscription(Model):
     day = TextField()
     time = TextField()  # empty for a date opening
     places = IntegerField()
-    # NULL means watching, 0 means the date opened, otherwise the available trip ID.
+    until = TextField(default="")  # inclusive end for a range, empty for an exact time
+    available = TextField(default="[]")  # last matching times, also used to resume a watch
+    # NULL means watching, 0 a date or range notification, otherwise an exact trip ID.
     pending = BigIntegerField(null=True)
     attempts = IntegerField(default=0)
     retry_at = BigIntegerField(default=0)
@@ -44,9 +46,19 @@ class Subscription(Model):
 
     class Meta:
         database = database
-        indexes = ((("user_id", "departure", "destination", "day", "time"), True),)
+        indexes = ((("user_id", "departure", "destination", "day", "time", "until"), True),)
 
     def journey(self):
+        if self.until:
+            return RangeJourney(
+                departure=self.departure,
+                destination=self.destination,
+                date=self.day,
+                time=self.time,
+                until=self.until,
+                places=self.places,
+                available=json.loads(self.available),
+            )
         return Journey(
             departure=self.departure,
             destination=self.destination,
@@ -127,9 +139,9 @@ async def initialize(path: str):
         database.init(path)
         # Both containers may start together. Acquire the write lock before inspecting columns.
         with database.connection_context(), database.atomic("IMMEDIATE"):
-            database.create_tables(
-                [Subscription, SavedRoute, Preference, Monitor, Alert], safe=True
-            )
+            # Install new columns before Peewee builds the expanded unique index.
+            if not database.table_exists("subscription"):
+                Subscription.create_table()
             columns = {c.name for c in database.get_columns("subscription")}
             if "paused" not in columns:
                 database.execute_sql(
@@ -137,6 +149,28 @@ async def initialize(path: str):
                 )
             if "checked_at" not in columns:
                 database.execute_sql("ALTER TABLE subscription ADD COLUMN checked_at INTEGER")
+
+            if "until" not in columns:
+                database.execute_sql(
+                    "ALTER TABLE subscription ADD COLUMN until TEXT NOT NULL DEFAULT ''"
+                )
+            if "available" not in columns:
+                database.execute_sql(
+                    "ALTER TABLE subscription ADD COLUMN available TEXT NOT NULL DEFAULT '[]'"
+                )
+            for index in database.get_indexes("subscription"):
+                if index.unique and index.columns == [
+                    "user_id",
+                    "departure",
+                    "destination",
+                    "day",
+                    "time",
+                ]:
+                    name = index.name.replace('"', '""')
+                    database.execute_sql(f'DROP INDEX "{name}"')
+            database.create_tables(
+                [Subscription, SavedRoute, Preference, Monitor, Alert], safe=True
+            )
 
     await asyncio.to_thread(setup)
 
@@ -149,6 +183,7 @@ def follow(user_id: int, journey: Journey) -> str:
         "destination": journey.destination,
         "day": journey.date,
         "time": journey.time,
+        "until": journey.until if isinstance(journey, RangeJourney) else "",
     }
     with database.atomic("IMMEDIATE"):
         muted = not options(user_id)["seats" if journey.time else "dates"]
@@ -163,7 +198,11 @@ def follow(user_id: int, journey: Journey) -> str:
         count = Subscription.select().where(Subscription.user_id == user_id, kind).count()
         if count >= (7 if journey.time else 3):
             return FOLLOW_LIMIT
-        Subscription.create(**fields, places=journey.places)
+        Subscription.create(
+            **fields,
+            places=journey.places,
+            available=json.dumps(journey.available) if isinstance(journey, RangeJourney) else "[]",
+        )
     return notice if muted else "Отслеживание включено."
 
 
@@ -187,10 +226,25 @@ def remove(user_id: int, key: str, is_date: bool):
 
 
 @query
+def ready():
+    database.execute_sql("SELECT id, until, available FROM subscription LIMIT 1").fetchone()
+    return True
+
+
+@query
 def stats():
     return (
         Subscription.select(Subscription.user_id).distinct().count(),
         Subscription.select().where(Subscription.time != "").count(),
+    )
+
+
+@query
+def subscription_details():
+    return (
+        Subscription.select().where(Subscription.until != "").count(),
+        Subscription.select().where(Subscription.time == "").count(),
+        Subscription.select().where(Subscription.pending.is_null(False)).count(),
     )
 
 
@@ -203,7 +257,7 @@ def clear_expired():
         | (
             (Subscription.day == day)
             & (Subscription.time != "")
-            & (Subscription.time <= current.strftime("%H:%M"))
+            & (fn.MAX(Subscription.time, Subscription.until) <= current.strftime("%H:%M"))
         )
     ).execute()
 
@@ -219,7 +273,7 @@ DEFAULTS = {
     "cancellation": True,
     "reschedule": True,
     "vehicle": True,
-    "driver": True,
+    "driver": False,
 }
 
 
@@ -239,13 +293,17 @@ def preferences(uid, update=None):
     if not update:
         return options(uid)
     with database.atomic("IMMEDIATE"):
+        row = Preference.get_or_none(user_id=uid)
         previous = options(uid)
         values = previous | update
         Preference.replace(
             user_id=uid,
             seats=values["seats"],
             dates=values["dates"],
-            options=json.dumps({k: v for k, v in values.items() if k not in ("seats", "dates")}),
+            options=json.dumps(
+                (json.loads(row.options) if row else {})
+                | {k: v for k, v in update.items() if k not in ("seats", "dates")}
+            ),
         ).execute()
         for key, enabled in update.items():
             if enabled:
@@ -266,12 +324,36 @@ def preferences(uid, update=None):
 
 
 @query
-def edit_subscription(uid, key, places=None, paused=None):
+def edit_subscription(uid, key, places=None, paused=None, start=None, until=None):
     with database.atomic("IMMEDIATE"):
         row = Subscription.get_or_none(user_id=uid, id=key)
         if not row or (places is not None and not row.time):
             return False
+        if start is not None:
+            if not row.until or not until or until < start:
+                return False
+            if (
+                Subscription.select()
+                .where(
+                    Subscription.user_id == uid,
+                    Subscription.day == row.day,
+                    Subscription.departure == row.departure,
+                    Subscription.destination == row.destination,
+                    Subscription.time == start,
+                    Subscription.until == until,
+                    Subscription.id != key,
+                )
+                .exists()
+            ):
+                raise ApiError("Такой диапазон уже отслеживается.")
+            if expired(row.day, until):
+                raise ApiError("Время отправления уже прошло.")
+            if (start, until) != (row.time, row.until):
+                row.available = "[]"
+            row.time, row.until = start, until
         if places is not None:
+            if places != row.places:
+                row.available = "[]"
             row.places = places
         if paused is not None:
             row.paused = paused
@@ -326,10 +408,19 @@ def enqueue(
         if include_dates and trips:
             Subscription.update(pending=0).where(match, Subscription.time == "").execute()
         if include_seats:
+            for item in Subscription.select().where(match, Subscription.until != ""):
+                watch = item.journey()
+                available = watch.departures(trips)
+                if available != watch.available:
+                    item.available = json.dumps(available)
+                    if set(available) - set(watch.available):
+                        item.pending = 0
+                    item.save()
             for trip in trips:
                 if trip.date == day and trip.free_places > 0:
                     Subscription.update(pending=trip.id).where(
                         match,
+                        Subscription.until == "",
                         Subscription.time == trip.time,
                         Subscription.places <= trip.free_places,
                     ).execute()
@@ -351,12 +442,22 @@ def pending_match(item):
         & (Subscription.id == item.id)
         & (Subscription.pending == item.pending)
         & (Subscription.places == item.places)
+        & (Subscription.time == item.time)
+        & (Subscription.until == item.until)
+        & (Subscription.available == item.available)
     )
 
 
 @query
 def still_pending(item):
     return Subscription.select().where(pending_match(item)).exists()
+
+
+@query
+def reset_range(item):
+    Subscription.update(pending=None, available="[]", attempts=0, retry_at=0).where(
+        pending_match(item)
+    ).execute()
 
 
 @query

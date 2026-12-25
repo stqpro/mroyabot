@@ -38,6 +38,8 @@ async def scan(api, include_dates=False, include_seats=True, *, guard=None, miss
     started = time.monotonic()
     await db.clear_expired()
     routes = await db.routes(include_dates, include_seats)
+    # For small queues aim for two starts per second, leaving room for interactive calls.
+    spread = min(spread, len(routes) * 0.5)
     tasks = iter(enumerate(routes))
     stop = asyncio.Event()
     successful = failed = 0
@@ -144,11 +146,16 @@ async def deliver(bot, actions, webapp_url=None):
     """Single scheduler instance. Only acknowledge the subscription after Telegram accepts the send."""
     await deliver_alerts(bot, actions, webapp_url)
     for item in await db.due(int(time.time())):
-        if expired(item.day, item.time):
+        if expired(item.day, item.until or item.time):
             await db.finish_delivery(item)
             continue
         try:
             journey = item.journey()
+            if item.until:
+                journey.available = [t for t in journey.available if not expired(item.day, t)]
+                if not journey.available:
+                    await db.reset_range(item)
+                    continue
             ref = await actions.save(item.user_id, journey) if item.time or webapp_url else ""
             text, markup = notification(journey, ref, webapp_url)
             # The user may have unsubscribed while earlier items were sent.

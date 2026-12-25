@@ -213,9 +213,48 @@ type Ticket = Journey & {
   dropoff: string
   vehicle: string
   driver: string
-  phone: string
+  phone?: string
+  has_phone?: boolean
 }
 const modes = { booking: 'Предстоящие', reserve: 'Резерв', archive: 'Архив' } as const
+
+function ArchivePhone({ id }: { id: number }) {
+  const [phone, show] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  async function reveal() {
+    setLoading(true)
+    setError('')
+    try {
+      const data = await request<{ phone: string }>('tickets/archive/' + id + '/phone')
+      show(data.phone)
+      haptic()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  return phone ? (
+    <>
+      <a href={'tel:' + phone}>{phone}</a>
+      <button className="link" onClick={() => show('')}>
+        Скрыть номер
+      </button>
+    </>
+  ) : (
+    <>
+      <button className="link" disabled={loading} onClick={reveal}>
+        {loading ? 'Загрузка…' : 'Показать номер'}
+      </button>
+      {error && (
+        <small role="alert" className="error">
+          {error}
+        </small>
+      )}
+    </>
+  )
+}
 
 export function Trips({
   mode,
@@ -339,11 +378,13 @@ export function Trips({
                 {t.vehicle}
               </div>
             )}
-            {(t.driver || t.phone) && (
+            {(t.driver || t.phone || t.has_phone) && (
               <div className="detail">
                 <Phone />
                 {t.driver}
-                {t.phone && <a href={'tel:' + t.phone}>{t.phone}</a>}
+                {mode === 'archive'
+                  ? t.has_phone && <ArchivePhone id={t.id} />
+                  : t.phone && <a href={'tel:' + t.phone}>{t.phone}</a>}
               </div>
             )}
             {t.price != null && t.price !== '' && <strong>{t.price} руб.</strong>}

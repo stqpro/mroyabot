@@ -5,6 +5,7 @@ export function useData<T>(
   path: string | null,
   revision = 0,
   keepPrevious = false,
+  retainOnError = false,
 ): { data?: T; error?: string } {
   const [state, set] = useState<{ key: string; data?: T; error?: string }>()
   const key = keepPrevious ? (path ?? '') : path + ':' + revision
@@ -16,11 +17,19 @@ export function useData<T>(
     let active = true
     request<T>(path)
       .then((data) => active && set({ key, data }))
-      .catch((error) => active && set({ key, error: error.message }))
+      .catch(
+        (error) =>
+          active &&
+          set((previous) => ({
+            key,
+            error: error.message,
+            data: retainOnError && previous?.key === key ? previous.data : undefined,
+          })),
+      )
     return () => {
       active = false
     }
-  }, [path, revision, key])
+  }, [path, revision, key, retainOnError])
   return path && state?.key === key ? state : {}
 }
 

@@ -25,6 +25,7 @@ from .utils.data_requests import (
     Prosta,
     Ticket,
     Time,
+    driver_phone,
     vehicle_name,
 )
 from .utils.date_strings import expired, now
@@ -69,7 +70,7 @@ def display_ticket(t: Ticket):
         value = (data or {}).get(field)
         return str(value) if isinstance(value, (str, int)) else ""
 
-    phone = text(t.driver, "phone").lstrip("+")
+    phone = driver_phone(t)
     return {
         "id": t.id,
         "departure": t.city_1,
@@ -83,7 +84,7 @@ def display_ticket(t: Ticket):
         "dropoff": text(t.station_2, "name"),
         "vehicle": vehicle_name(t.car),
         "driver": text(t.driver, "name"),
-        "phone": "+" + phone if re.fullmatch(r"[0-9]{7,15}", phone) else "",
+        "phone": phone,
     }
 
 
@@ -206,6 +207,9 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         await db.watch(uid)
         items.sort(key=lambda t: (t.date, ticket_time(t) or t.time), reverse=mode == "archive")
         result = [display_ticket(t) for t in items]
+        if mode == "archive":
+            for item in result:
+                item["has_phone"] = bool(item.pop("phone"))
         if re.fullmatch(r"[a-zA-Z0-9_-]{12}", ref):
             value = await redis.get(f"{actions.prefix}:{uid}:ticket:{ref}")
             if value:
@@ -213,6 +217,15 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
                     ticket["highlight"] = ticket["id"] == int(value)
                 result.sort(key=lambda t: not t["highlight"])
         return result
+
+    @router.get("/tickets/archive/{ticket_id}/phone")
+    async def archive_phone(uid: UserID, ticket_id: int):
+        tickets = await api.tickets(await token_for(context(uid)), "archive")
+        ticket = next((t for t in tickets if t.id == ticket_id and t.closed), None)
+        phone = driver_phone(ticket) if ticket else ""
+        if not phone:
+            raise HTTPException(404, "Телефон водителя недоступен.")
+        return {"phone": phone}
 
     @router.post("/tickets/{ticket_id}/calendar")
     async def send_calendar(uid: UserID, ticket_id: int):

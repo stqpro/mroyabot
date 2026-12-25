@@ -5,6 +5,7 @@ from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
@@ -12,7 +13,7 @@ from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardM
 from ..messages.formatter import button, inline, keyboard, ticket_text
 from ..utils import dbworker as db
 from ..utils.actions import Actions, Cancel
-from ..utils.data_requests import ApiError, Prosta
+from ..utils.data_requests import ApiError, Prosta, driver_phone
 from .common import authorized, confirm, reset, start
 
 MONTHS = [
@@ -30,6 +31,10 @@ MONTHS = [
     "декабрь",
 ]
 MODES = {"Активные поездки": "booking", "Резерв": "reserve", "Архив поездок": "archive"}
+
+
+class ShowPhone(CallbackData, prefix="phone"):
+    ticket_id: int
 
 
 class Cabinet(StatesGroup):
@@ -137,7 +142,19 @@ async def archive(message: Message, state: FSMContext, api: Prosta):
     if not selected:
         await message.answer("В этом месяце поездок нет.")
     for ticket in sorted(selected, key=lambda t: (t.date, t.time)):
-        await message.answer(ticket_text(ticket))
+        markup = None
+        if driver_phone(ticket):
+            markup = inline([button("Показать номер", ShowPhone(ticket_id=ticket.id))])
+        await message.answer(ticket_text(ticket, archive=True), reply_markup=markup)
+
+
+async def archive_phone(
+    query: CallbackQuery, callback_data: ShowPhone, state: FSMContext, api: Prosta
+):
+    tickets = await api.tickets(await authorized(state), "archive")
+    ticket = next((t for t in tickets if t.id == callback_data.ticket_id and t.closed), None)
+    phone = driver_phone(ticket) if ticket else ""
+    await query.answer(phone or "Телефон водителя недоступен.", show_alert=True)
 
 
 async def last_name(message: Message, state: FSMContext, api: Prosta):
@@ -180,4 +197,5 @@ def register(router: Router):
     router.message.register(menu, Cabinet.menu, F.text)
     router.message.register(archive, Cabinet.archive, F.text)
     router.message.register(last_name, Cabinet.last_name, F.text)
+    router.callback_query.register(archive_phone, ShowPhone.filter())
     router.callback_query.register(cancel_ticket, Cancel.filter())

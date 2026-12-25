@@ -336,3 +336,37 @@ nav b { position: absolute; top: 3px; left: calc(50% + 6px); outline: 2px solid 
   .watch-actions select { font-size: 12px; padding-inline: 3px }
   .watch-actions .link { gap: 4px }
 }
+
+.range-button {
+  background: var(--tint); color: var(--accent); width: 100%; gap: 8px; font-size: 14px;
+  min-height: 42px; margin-bottom: 12px; border-radius: 14px;
+}
+.range-button svg, .range-note svg, .pull svg { width: 18px; height: 18px; flex-shrink: 0 }
+.range-editor .modes button { white-space: nowrap; font-size: 13px }
+.range-note, .stale, .pull { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 14px }
+.range-note { background: var(--tint); color: var(--accent) }
+.range-note small { color: inherit; margin: 0 }
+.theme-picker { margin-top: 20px; border-top: 1px solid var(--line); padding: 18px 4px 0 }
+.theme-picker .modes button { gap: 5px }
+.stale { justify-content: space-between; background: var(--surface); margin-bottom: 12px; border: 1px solid #d59a45; font-size: 14px }
+.stale small { overflow-wrap: anywhere }
+.stale .link { flex-shrink: 0 }
+.departure[data-next=true] { box-shadow: inset 3px 0 var(--accent) }
+.timing .next-label { color: var(--accent); font-weight: 800; font-size: 11px }
+.pull {
+  position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  z-index: 6; background: var(--surface); color: var(--accent); white-space: nowrap; pointer-events: none;
+  font-size: 14px; box-shadow: 0 3px 20px #0002;
+}
+.ticket small, .next-info span, .summary, .sheet, .checkout label { min-width: 0; overflow-wrap: anywhere }
+.checkout select { text-overflow: ellipsis }
+@media(max-width:370px) {
+  .range-editor .modes button { font-size: 11px }
+  .theme-picker .modes svg { display: none }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .sheet, .filters, .watch-card, .ticket { animation: reveal .16s ease-out }
+  .preferences [role=switch] span::after { transition: transform .18s ease-out }
+  .app { transition: color .16s, background-color .16s }
+  @keyframes reveal { from { opacity: 0; transform: translateY(5px) } }
+}

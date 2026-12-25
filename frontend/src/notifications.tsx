@@ -3,6 +3,7 @@ import { BellRing, CalendarDays, ChevronRight, Pause, Play, Trash2 } from 'lucid
 import { request, type Subscription } from './api'
 import { dayLabel, seats } from './dates'
 import { Status, useData } from './shared'
+import { RangeButton, watchTime } from './range'
 import { haptic } from './telegram'
 
 const groups = [
@@ -125,15 +126,6 @@ function WatchCard({
       setBusy(false)
     }
   }
-  const last = item.checked_at
-    ? new Date(item.checked_at * 1000).toLocaleString('ru-RU', {
-        timeZone: 'Europe/Minsk',
-        day: 'numeric',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : ''
   return (
     <article className="watch-card">
       <div className="line">
@@ -147,13 +139,10 @@ function WatchCard({
       </div>
       <div className="watch-date">
         {dayLabel(item.date)}
-        {item.time && ' · ' + item.time}
+        {item.time && ' · ' + watchTime(item)}
       </div>
-      <small>
-        {(item.paused || item.muted) && 'На паузе · '}
-        {last ? 'Проверено ' + last + ' · ' : !item.paused && !item.muted && 'Ожидает проверки · '}
-        Интервал {item.interval} мин
-      </small>
+      {(item.paused || item.muted) && <small>На паузе</small>}
+      {item.until && <RangeButton edit={item} journey={item} refresh={refresh} />}
       <div className="watch-actions">
         {item.time && (
           <select

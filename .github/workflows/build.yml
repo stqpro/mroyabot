@@ -104,6 +104,8 @@ jobs:
             and ([$s.web, $s.miniapp] | all(.environment |
               .SEAT_CHECK_MINUTES == "1" and .DATE_CHECK_MINUTES == "5"
               and .DELIVERY_SECONDS == "20" and .PROSTA_REQUESTS_PER_SECOND == "4"))
+            and ($s.web.healthcheck.test | index("app.health") != null)
+            and ($s.miniapp.healthcheck.test[-1] | contains("/ready"))
             and $s.miniapp.ports[0].host_ip == "127.0.0.1"
             and $s.miniapp.volumes == $s.web.volumes'
           WEBAPP_URL=https://bot.example.com CLOUDFLARE_TUNNEL_TOKEN=test-only \
@@ -111,6 +113,7 @@ jobs:
               .services as $s | ($s.miniapp.ports | length) == 0
               and ($s.cloudflared.networks | keys) == ["tunnel"]
               and ($s.miniapp.networks | has("tunnel") and has("backend"))
+              and ($s.miniapp.healthcheck.test[-1] | contains("/ready"))
               and $s.cloudflared.depends_on.miniapp.condition == "service_healthy"
               and $s.cloudflared.secrets[0].source == "tunnel_token"
               and .secrets.tunnel_token.environment == "CLOUDFLARE_TUNNEL_TOKEN"

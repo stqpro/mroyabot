@@ -26,6 +26,7 @@ import {
 } from './api'
 
 import { dayLabel, shift, seats, fare, arrival, travelTime } from './dates'
+import { watchTime } from './range'
 import { Account } from './account'
 import { useData } from './shared'
 import { Calendar, labels } from './calendar'
@@ -218,7 +219,7 @@ export function Details({
   const trip = choice.kind === 'trip' ? choice.trip : null
   const remove = choice.kind === 'remove'
   const chat = trip && trip.free_places >= places
-  const time = remove ? choice.item.time : trip?.time
+  const time = remove ? watchTime(choice.item) : trip?.time
   const label = remove
     ? 'Удалить подписку'
     : chat
@@ -493,6 +494,7 @@ function Checkout({
       </>
     )
   if (!preview) return <small role="status">Проверяем рейс…</small>
+  const stationName = preview.stations.find((s) => String(s.id) === station)?.name
   return (
     <>
       <h3>{reserve ? 'Заявка в резерв' : 'Проверьте бронь'}</h3>
@@ -518,6 +520,7 @@ function Checkout({
               </option>
             ))}
           </select>
+          {stationName && stationName.length > 24 && <small>{stationName}</small>}
         </label>
       )}
       <button className="action primary" disabled={busy || (!reserve && !station)} onClick={submit}>

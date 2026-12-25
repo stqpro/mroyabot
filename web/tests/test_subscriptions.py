@@ -9,9 +9,10 @@ from unittest.mock import AsyncMock, patch
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
 
+from app import health
 from app.notifications import deliver, scan
 from app.utils import dbworker as db
-from app.utils.data_requests import ApiError, Journey, Schedule, Trip
+from app.utils.data_requests import ApiError, Journey, RangeJourney, Schedule, Trip
 from app.utils.date_strings import expired, now, parse_date_string
 
 
@@ -58,6 +59,69 @@ class Subscriptions(IsolatedAsyncioTestCase):
         for i in range(4):
             await db.follow(2, self.j.model_copy(update={"time": "", "departure": str(i)}))
         self.assertEqual(len(await db.subscriptions(2)), 3)
+        self.assertEqual(await db.subscription_details(), (0, 3, 0))
+
+    async def test_range_joins_exact_watches_and_skips_prior_matches(self):
+        watch = RangeJourney(**self.j.model_dump(), until="11:00", available=["08:30"])
+        await db.follow(42, watch)
+        await db.follow(42, self.j.model_copy(update={"places": 4}))
+        self.assertEqual(len(await db.subscriptions(42)), 2)
+        self.assertEqual(await db.subscription_details(), (1, 0, 0))
+        self.api.schedule.return_value.trips += [
+            self.trip.model_copy(update={"time": "08:29"}),
+            self.trip.model_copy(update={"time": "11:01"}),
+            self.trip.model_copy(update={"time": "10:00", "free_places": 1}),
+        ]
+        await scan(self.api)
+        self.api.schedule.assert_awaited_once()
+        self.assertFalse(await db.due(int(time.time())))
+        self.api.schedule.return_value.trips.append(self.trip.model_copy(update={"time": "11:00"}))
+        await scan(self.api)
+        await db.initialize(self.path)
+        sender = AsyncMock()
+        await deliver(sender, self.actions, "https://test.invalid")
+        sender.send_message.assert_awaited_once()
+        message = sender.send_message.await_args
+        self.assertIn("08:30, 11:00", message.args[1])
+        self.assertNotIn("10:00", message.args[1])
+        buttons = message.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(buttons[0][0].text, "Открыть расписание")
+        self.assertEqual(buttons[1][0].text, "Продолжить отслеживание")
+        await db.follow(42, self.actions.save.await_args.args[1])
+        await scan(self.api)
+        self.assertFalse(await db.due(int(time.time())))
+        self.api.schedule.return_value.trips = []
+        await scan(self.api)
+        self.api.schedule.return_value.trips = [self.trip]
+        await scan(self.api)
+        (again,) = await db.due(int(time.time()))
+        self.assertEqual(again.journey().available, ["08:30"])
+
+    async def test_range_expires_at_end(self):
+        watch = RangeJourney(**self.j.model_dump(), until="11:00")
+        await db.follow(42, watch)
+        with patch(
+            "app.utils.dbworker.now", return_value=datetime.fromisoformat(self.day + "T10:59")
+        ):
+            await db.clear_expired()
+            self.assertTrue(await db.subscriptions(42))
+        with patch(
+            "app.utils.dbworker.now", return_value=datetime.fromisoformat(self.day + "T11:00")
+        ):
+            await db.clear_expired()
+            self.assertFalse(await db.subscriptions(42))
+
+    async def test_bot_heartbeat_detects_failure(self):
+        path = Path(self.temp.name) / "pulse"
+        redis = AsyncMock()
+        redis.ping.return_value = True
+        await health.pulse(redis, path)
+        self.assertTrue(health.alive(path))
+        with patch("app.health.time.time", return_value=path.stat().st_mtime + 70):
+            self.assertFalse(health.alive(path))
+        redis.ping.side_effect = TimeoutError()
+        await health.pulse(redis, path)
+        self.assertFalse(health.alive(path))
 
     async def verify_retry(self, journey):
         for uid in (42, 43):

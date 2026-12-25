@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import re
+import time
 from datetime import date
 from typing import Annotated, Literal
 
@@ -120,6 +121,11 @@ class Ticket(BaseModel):
     driver: dict | None = None
 
 
+def driver_phone(ticket: Ticket) -> str:
+    phone = str((ticket.driver or {}).get("phone") or "").lstrip("+")
+    return "+" + phone if re.fullmatch(r"[0-9]{7,15}", phone) else ""
+
+
 class Journey(BaseModel):
     departure: Name
     destination: Name
@@ -130,6 +136,25 @@ class Journey(BaseModel):
 
     def matches(self, trip: Trip) -> bool:
         return trip.id == self.trip_id and trip.time == self.time and trip.date == self.date
+
+
+class RangeJourney(Journey):
+    time: Time
+    until: Time
+    available: list[Time] = Field(default_factory=list)
+
+    def departures(self, trips):
+        current = now()
+        return sorted(
+            {
+                t.time
+                for t in trips
+                if t.date == self.date
+                and self.time <= t.time <= self.until
+                and t.free_places >= self.places
+                and not expired(self.date, t.time, current)
+            }
+        )
 
 
 class Prosta:
@@ -149,6 +174,7 @@ class Prosta:
         for attempt in range(1 if post else 2):
             if self.guard:
                 await self.guard.acquire()
+            started = time.monotonic()
             try:
                 async with self.session.request(
                     "POST" if post else "GET",
@@ -160,15 +186,17 @@ class Prosta:
                     if response.status == 429:
                         delay = retry_seconds(response.headers.get("Retry-After"))
                         if self.guard:
-                            await self.guard.report("limited", delay)
+                            await self.guard.report("limited", delay, started=started)
                         raise CarrierBusy(delay)
+                    if self.guard and response.status != 200 and response.status < 500:
+                        await self.guard.report("rejected", started=started)
                     if response.status in (401, 403):
                         raise AccessDenied(
                             "Доступ отклонён. Выйди через /logout и войди заново через /account."
                         )
                     if response.status != 200:
                         if 500 <= response.status < 600 and self.guard:
-                            await self.guard.report("failure")
+                            await self.guard.report("failure", started=started)
                         if 500 <= response.status < 600 and not post and attempt == 0:
                             await asyncio.sleep(0.3)
                             continue
@@ -176,13 +204,15 @@ class Prosta:
                     data = await response.json()
             except (aiohttp.ClientError, TimeoutError, ValueError):
                 if self.guard:
-                    await self.guard.report("failure")
+                    await self.guard.report("failure", started=started)
                 if not post and attempt == 0:
                     await asyncio.sleep(0.3)
                     continue
                 break
             if self.guard:
-                await self.guard.report("ok" if isinstance(data, dict) else "failure")
+                await self.guard.report(
+                    "ok" if isinstance(data, dict) else "failure", started=started
+                )
             if isinstance(data, dict):
                 if data.get("status") == "ok":
                     return data
@@ -228,9 +258,11 @@ class Prosta:
                     if raw:
                         cached = Schedule.model_validate_json(raw)
                         if all(t.date == day for t in cached.trips):
+                            await self.guard.cache_lookup(True)
                             return cached
                 except (RedisError, ValidationError):
                     pass
+                await self.guard.cache_lookup(False)
         data = await self._request(
             "/trips.get",
             params={
