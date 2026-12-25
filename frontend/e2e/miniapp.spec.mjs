@@ -354,6 +354,16 @@ test('launch icon renders while Telegram is loading and disappears after mount',
     for (const icon of ['mroyabot', 'route', 'express']) {
       const response = await page.request.get('/launch/' + icon + '.svg')
       expect(response.headers()['content-type']).toContain('image/svg+xml')
+      const svg = await response.text()
+      const paths = await page.evaluate((source) => {
+        const doc = new DOMParser().parseFromString(source, 'image/svg+xml')
+        return [...doc.querySelectorAll('path')].map((el) => el.getAttribute('d'))
+      }, svg)
+      expect(paths).toHaveLength(1)
+      if (icon === 'mroyabot') {
+        expect(svg).toContain('<path d="')
+        expect(paths[0]).toMatch(/^M[^MmZz]+Z$/)
+      }
     }
   } finally {
     resume()

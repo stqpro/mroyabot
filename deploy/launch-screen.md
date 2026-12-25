@@ -10,7 +10,9 @@
 | 02 · Маршрут | [route.svg](../frontend/public/launch/route.svg) | Маршрутка в геометке |
 | 03 · Экспресс | [express.svg](../frontend/public/launch/express.svg) | Маршрутка в движении |
 
-Все три SVG имеют прозрачный фон, размер 512 × 512 и один чёрный контур с заливкой. Для загрузки скачайте исходный SVG через **Download raw file** на GitHub. PNG выше нужен только для сравнения.
+Все три SVG имеют прозрачный фон, размер 512 × 512 и один элемент `<path>`. В `mroyabot.svg` все части силуэта соединены в один замкнутый контур. Для загрузки скачайте исходный SVG через **Download raw file** на GitHub. PNG выше нужен только для сравнения.
+
+Если BotFather пишет `Please upload a file with a single <path> element`, проверьте, какой файл отправили. Для заставки используйте [mroyabot.svg](../frontend/public/launch/mroyabot.svg). В `assets/mroyabot-logo.svg` восемь элементов `<path>` и отдельный фон. Пришлите SVG документом без конвертации.
 
 ## Настройка в Telegram
 
