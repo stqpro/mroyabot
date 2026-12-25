@@ -1,11 +1,34 @@
 * { box-sizing: border-box }
 body, h1, h2, h3 { margin: 0 }
+/* The Telegram bridge updates these properties on inset changes and rotation.
+   WebView and Telegram may both report the same device notch. Telegram's
+   controls occupy additional space inside that device safe area. */
+:root {
+  --safe-top: calc(max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) + var(--tg-content-safe-area-inset-top, var(--initial-top, 0px)));
+  --safe-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
+  --safe-left: calc(max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
+  --safe-right: calc(max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
+  --safe-width: calc(100% - var(--safe-left) - var(--safe-right));
+  --window-height: 100vh;
+  --screen-height: min(var(--window-height), var(--tg-viewport-height, var(--window-height)));
+  --covered-bottom: calc(var(--window-height) - var(--screen-height));
+  scroll-padding: calc(var(--safe-top) + 6px) 0 calc(82px + var(--safe-bottom) + var(--covered-bottom));
+}
+@supports (height: 100dvh) {
+  :root { --window-height: 100dvh }
+}
+/* Protect the header until Telegram reports its native controls. An explicit zero takes precedence. */
+:root[data-fullscreen] { --initial-top: 48px }
 .app {
   --bg: #f3f6fc; --surface: white; --text: #152643; --muted: #65768d;
   --line: #e2e8f2; --accent: #205ee4; --tint: #eaf1ff; --subtle: #f5f8fc;
-  background: var(--bg); color: var(--text); min-height: 100dvh;
+  background: var(--bg); color: var(--text); min-height: var(--window-height);
   font: 550 16px/1.45 'Manrope Variable', sans-serif;
-  padding: env(safe-area-inset-top) 0 calc(102px + env(safe-area-inset-bottom));
+  padding: var(--safe-top) var(--safe-right) calc(102px + var(--safe-bottom) + var(--covered-bottom)) var(--safe-left);
+}
+.app::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: var(--safe-top);
+  z-index: 5; pointer-events: none; background: var(--bg);
 }
 .app.dark {
   color-scheme: dark; --bg: #101725; --surface: #1d273a; --text: #f0f5ff; --muted: #a7b8d2;
@@ -22,7 +45,9 @@ button:not(:disabled):active { transform: scale(.97) }
 button:focus-visible, label:focus-within { outline: 3px solid #6aa9ff; outline-offset: 2px }
 svg { flex-shrink: 0; width: 20px; height: 20px }
 header, .brand, nav, .cities, .dates, .title, .counter, .city { display: flex; align-items: center }
-header { height: 82px; justify-content: space-between }
+header { min-height: 82px; justify-content: space-between; flex-wrap: wrap }
+.screen-toggle { background: var(--surface); border: 1px solid var(--line); color: var(--accent) }
+.screen-error { width: 100%; padding-bottom: 10px }
 .brand { font-size: 26px; font-weight: 850; gap: 10px; letter-spacing: -1px }
 i, .icon, .calendar, .swap { width: 42px; height: 42px; border-radius: 14px; background: var(--tint); color: var(--accent) }
 .brand i { background: #2564eb; color: white; transform: rotate(-6deg) }
@@ -92,7 +117,12 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.04em }
 .subscriptions { padding: 8px }
 .subscriptions small { margin-top: 5px }
 .subscriptions .empty { border: none; box-shadow: none }
-dialog { background: var(--surface); color: var(--text); padding: 0; border: 0; border-radius: 24px; width: min(430px, 95vw); max-width: none }
+dialog {
+  background: var(--surface); color: var(--text); padding: 0; border: 0; border-radius: 24px;
+  inset: var(--safe-top) var(--safe-right) calc(var(--safe-bottom) + var(--covered-bottom)) var(--safe-left);
+  width: min(430px, var(--safe-width)); max-width: none; overflow-y: auto; overscroll-behavior: contain;
+  max-height: calc(var(--screen-height) - var(--safe-top) - var(--safe-bottom) - 12px);
+}
 dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
 .sheet { padding: 28px }
 .sheet h2 { margin-right: 35px; font-size: 22px }
@@ -107,7 +137,7 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
 .sheet .success { color: #1ea27d }
 @media(max-width: 680px) {
   main { width: 100%; padding: 0 13px }
-  header { height: 66px }
+  header { min-height: 66px }
   .brand { font-size: 20px; gap: 6px }
   i, .brand i { width: 33px; height: 33px; border-radius: 11px }
   .brand svg { width: 22px; height: 22px }
@@ -140,8 +170,11 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .seats { font-size: 11px; padding: 6px 8px; gap: 5px }
   .row .action { padding: 12px 6px; font-size: 12px; border-radius: 11px; gap: 4px }
   .action svg, .seats svg { width: 15px; height: 15px }
-  dialog { width: 100%; border-radius: 24px 24px 0 0; margin: auto 0 0 }
-  .sheet { padding: 24px 20px calc(22px + env(safe-area-inset-bottom)) }
+  dialog {
+    width: var(--safe-width); border-radius: 24px 24px 0 0; margin: auto 0 0;
+    bottom: var(--covered-bottom); max-height: calc(var(--screen-height) - var(--safe-top) - 6px);
+  }
+  .sheet { padding: 24px 20px calc(22px + var(--safe-bottom)) }
 }
 @media(max-width: 370px) {
   .city svg:first-child { display: none }
@@ -151,9 +184,9 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
 }
 
 nav {
-  position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 4;
-  width: min(100%, 900px); box-shadow: 0 -4px 24px #0e284512;
-  padding: 7px 8px calc(7px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0;
+  position: fixed; bottom: var(--covered-bottom); left: var(--safe-left); right: var(--safe-right); margin-inline: auto; z-index: 4;
+  width: min(var(--safe-width), 900px); box-shadow: 0 -4px 24px #0e284512;
+  padding: 7px 8px calc(7px + var(--safe-bottom)); border-radius: 22px 22px 0 0;
 }
 nav button { flex: 1; position: relative; flex-direction: column; font-size: 12px; padding: 7px 0; gap: 3px }
 nav svg { width: 21px; height: 21px }
@@ -354,7 +387,7 @@ nav b { position: absolute; top: 3px; left: calc(50% + 6px); outline: 2px solid 
 .departure[data-next=true] { box-shadow: inset 3px 0 var(--accent) }
 .timing .next-label { color: var(--accent); font-weight: 800; font-size: 11px }
 .pull {
-  position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  position: fixed; top: calc(8px + var(--safe-top)); left: 50%; transform: translateX(-50%);
   z-index: 6; background: var(--surface); color: var(--accent); white-space: nowrap; pointer-events: none;
   font-size: 14px; box-shadow: 0 3px 20px #0002;
 }

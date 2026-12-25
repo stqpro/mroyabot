@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => page.evaluate(() => window.Telegram.WebApp.BackButton.click())
 
-async function open(page, link = '', native = true) {
+async function open(page, link = '', native = true, screen = 'auto') {
   const response = await page.request.get('/fixture')
   const fixture = await response.json()
   // Supply the native bridge before the app starts. Never contact Telegram.
@@ -12,7 +12,8 @@ async function open(page, link = '', native = true) {
   )
   const start = link === 'full' ? 'trip_' + new URLSearchParams(fixture.full).get('trip') : ''
   await page.addInitScript(
-    ({ init, native, start }) => {
+    ({ init, native, start, screen }) => {
+      const events = new Map()
       const buzz = []
       window.Telegram = {
         WebApp: {
@@ -22,11 +23,39 @@ async function open(page, link = '', native = true) {
           openTelegramLink(url) {
             this.shareLink = url
           },
-          ready() {},
-          expand() {},
+          calls: [],
+          ready() {
+            this.calls.push('ready')
+          },
+          expand() {
+            this.calls.push('expand')
+          },
           close() {},
-          onEvent() {},
-          offEvent() {},
+          onEvent(event, fn) {
+            events.set(event, fn)
+          },
+          offEvent(event) {
+            events.delete(event)
+          },
+          setHeaderColor(color) {
+            this.headerColor = color
+          },
+          isFullscreen: screen === 'native',
+          setFullscreen(full) {
+            this.isFullscreen = full
+            events.get('fullscreenChanged')?.()
+          },
+          requestFullscreen() {
+            this.calls.push('request')
+            if (screen === 'throw') throw new Error('Unsupported')
+            if (screen === 'silent') return
+            if (screen === 'reject') return events.get('fullscreenFailed')?.({ error: 'UNSUPPORTED' })
+            this.setFullscreen(true)
+          },
+          exitFullscreen() {
+            this.calls.push('exit')
+            this.setFullscreen(false)
+          },
           colorScheme: 'light',
           buzz,
           guard: false,
@@ -61,7 +90,7 @@ async function open(page, link = '', native = true) {
         },
       }
     },
-    { init: fixture.init, native, start },
+    { init: fixture.init, native, start, screen },
   )
   await page.goto(link && !start ? '/?' + (fixture[link] ?? link) : '/')
   return fixture
@@ -201,6 +230,8 @@ test('expired link, slow schedule, small screens and older Telegram clients', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await button(page, 'Закрыть календарь').click()
   expect(await page.evaluate(() => Telegram.WebApp.buzz)).toEqual([])
+  expect(await page.evaluate(() => Telegram.WebApp.calls)).toEqual(['ready', 'expand'])
+  await expect(page.locator('.screen-toggle')).toHaveCount(0)
 })
 
 test('Telegram start parameter rechecks sold-out trip and offers reserve, never a booking', async ({
@@ -441,3 +472,95 @@ test('retain stale schedule until pull to refresh and persist appearance on relo
   await page.reload()
   await expect(page.locator('.app.dark')).toBeVisible()
 })
+
+test('request fullscreen once per launch and keep the user-selected mode until reload', async ({
+  page,
+}) => {
+  await open(page, 'date')
+  const exit = button(page, 'Выйти из полноэкранного режима')
+  const enter = button(page, 'На весь экран')
+  const calls = () => page.evaluate(() => Telegram.WebApp.calls)
+  await expect(exit).toBeEnabled()
+  expect(await calls()).toEqual(['ready', 'request'])
+  await expect(page.locator('.app')).toHaveCSS('padding-top', '48px')
+  await button(page, 'Вечер').click()
+  await exit.click()
+  await expect(enter).toBeEnabled()
+  await expect(page.locator('.app')).toHaveCSS('padding-top', '0px')
+  await expect(page.locator('.departure')).toHaveCount(1)
+  await button(page, 'Профиль').click()
+  await button(page, 'Тёмная').click()
+  await expect.poll(() => page.evaluate(() => Telegram.WebApp.headerColor)).toBe('#101725')
+  await button(page, 'Поиск').click()
+  expect(await calls()).toEqual(['ready', 'request', 'exit'])
+  await enter.click()
+  await expect(exit).toBeEnabled()
+  await page.evaluate(() => Telegram.WebApp.setFullscreen(false))
+  await expect(enter).toBeEnabled()
+  expect(await calls()).toEqual(['ready', 'request', 'exit', 'request'])
+  await page.reload()
+  await expect(exit).toBeEnabled()
+  expect(await calls()).toEqual(['ready', 'request'])
+})
+
+test('native fullscreen honors device and Telegram insets in portrait and landscape', async ({
+  page,
+}) => {
+  await open(page, 'trip', true, 'native')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('09:00')
+  expect(await page.evaluate(() => Telegram.WebApp.calls)).toEqual(['ready'])
+  // Like telegram-web-app.js, update CSS properties when the client reports new insets.
+  const insets = (values) =>
+    page.evaluate((values) => {
+      for (const [key, value] of Object.entries(values))
+        document.documentElement.style.setProperty('--tg-' + key, value + 'px')
+    }, values)
+  await insets({
+    'safe-area-inset-top': 47,
+    'content-safe-area-inset-top': 52,
+    'safe-area-inset-bottom': 34,
+  })
+  await expect(page.locator('.app')).toHaveCSS('padding-top', '99px')
+  await expect(page.locator('nav')).toHaveCSS('padding-bottom', '41px')
+  await back(page)
+  await expect(button(page, 'Выйти из полноэкранного режима')).toBeVisible()
+  expect((await page.locator('.brand').boundingBox()).y).toBeGreaterThanOrEqual(99)
+  await button(page, 'Отслеживать по времени').click()
+  await insets({ 'viewport-height': 530 })
+  const sheet = await dialog.boundingBox()
+  expect(sheet.y).toBeGreaterThanOrEqual(99)
+  expect(sheet.y + sheet.height).toBeLessThanOrEqual(530)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await insets({
+    'safe-area-inset-top': 0,
+    'content-safe-area-inset-top': 44,
+    'safe-area-inset-bottom': 21,
+    'safe-area-inset-left': 47,
+    'content-safe-area-inset-right': 30,
+  })
+  const box = await dialog.boundingBox()
+  expect(box.y).toBeGreaterThanOrEqual(44)
+  expect(box.y + box.height).toBeLessThanOrEqual(390 - 21)
+  const nav = await page.locator('nav').boundingBox()
+  expect(nav.x).toBeGreaterThanOrEqual(47)
+  expect(nav.x + nav.width).toBeLessThanOrEqual(844 - 30)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await dialog.getByLabel('Нужно мест').selectOption('3')
+  await back(page)
+  await expect(dialog).toHaveCount(0)
+})
+
+for (const mode of ['reject', 'throw', 'silent']) {
+  test('fullscreen fallback on ' + mode, async ({ page }) => {
+    await open(page, 'date', true, mode)
+    await expect(page.locator('.departure').first()).toBeVisible()
+    await expect
+      .poll(() => page.evaluate(() => Telegram.WebApp.calls), { timeout: 7500 })
+      .toEqual(['ready', 'request', 'expand'])
+    if (mode === 'reject') await expect(page.locator('.screen-toggle')).toHaveCount(0)
+    else await expect(button(page, 'На весь экран')).toBeEnabled()
+    await button(page, 'Профиль').click()
+    expect(await page.evaluate(() => Telegram.WebApp.calls)).toHaveLength(3)
+  })
+}
