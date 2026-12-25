@@ -8,12 +8,15 @@ from contextlib import asynccontextmanager
 from secrets import token_urlsafe
 from typing import Annotated, Literal
 
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.redis import RedisStorage
+from aiogram.types import BufferedInputFile
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from .itinerary import calendar_file, ticket_time
 from .utils.actions import Actions
 from .utils.data_requests import (
     BookingDetails,
@@ -71,7 +74,7 @@ def display_ticket(t: Ticket):
         "departure": t.city_1,
         "destination": t.city_2,
         "date": t.date,
-        "time": t.time,
+        "time": ticket_time(t) or t.time,
         "cancelled": t.status == 0,
         "price": t.price,
         "pickup": text(t.station_1, "name"),
@@ -176,11 +179,8 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         for t in items:
             if t.closed or t.status not in (1, 2):
                 continue
-            if not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", t.time):
-                continue
-            hour, minute, *_ = t.time.split(":")
-            departure_time = f"{hour.zfill(2)}:{minute}"
-            if not expired(t.date, departure_time, current):
+            departure_time = ticket_time(t)
+            if departure_time and not expired(t.date, departure_time, current):
                 upcoming.append((t.date, departure_time, t))
         if not upcoming:
             return {"ticket": None}
@@ -198,8 +198,32 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
     @router.get("/tickets")
     async def tickets(uid: UserID, mode: Literal["booking", "reserve", "archive"]):
         items = await api.tickets(await token_for(context(uid)), mode)
-        items.sort(key=lambda t: (t.date, t.time), reverse=mode == "archive")
+        items.sort(key=lambda t: (t.date, ticket_time(t) or t.time), reverse=mode == "archive")
         return [display_ticket(t) for t in items]
+
+    @router.post("/tickets/{ticket_id}/calendar")
+    async def send_calendar(uid: UserID, ticket_id: int):
+        # A WebView may block file downloads. Deliver directly to the owner's chat.
+        token = await token_for(context(uid))
+        items = await api.tickets(token, "booking")
+        ticket = next(
+            (t for t in items if t.id == ticket_id and not t.closed and t.status in (1, 2)), None
+        )
+        departure = ticket_time(ticket) if ticket else None
+        if not ticket or not departure or expired(ticket.date, departure):
+            raise HTTPException(404, "Поездка недоступна. Обновите список поездок.")
+        if not await redis.set(f"{actions.prefix}:{uid}:miniapp:calendar", "1", nx=True, ex=5):
+            raise HTTPException(429, "Подождите несколько секунд перед повтором.")
+        content = calendar_file(ticket, departure, display_ticket(ticket)["pickup"])
+        try:
+            await bot.send_document(
+                uid, BufferedInputFile(content, filename=f"mroyabot-{ticket.date}.ics")
+            )
+        except TelegramAPIError:
+            raise HTTPException(502, "Не удалось подтвердить отправку. Проверьте чат.") from None
+        return {
+            "message": "Файл .ics отправлен в чат с ботом. Откройте его, чтобы добавить поездку в календарь."
+        }
 
     @router.delete("/tickets/{mode}/{ticket_id}")
     async def cancel(uid: UserID, mode: Literal["booking", "reserve"], ticket_id: int):
@@ -232,7 +256,9 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         if not reserve and not stations:
             raise HTTPException(409, "Список остановок пока недоступен.")
         ref = token_urlsafe(18)
-        details = BookingDetails(fio=info.fio, vehicle=vehicle_name(trip.car), stations=stations)
+        details = BookingDetails(
+            fio=info.fio, vehicle=vehicle_name(trip.car), stations=stations, price=trip.price
+        )
         payload = PendingOrder(order=order, details=details)
         await redis.set(order_key(uid, token, ref), payload.model_dump_json(), ex=300)
         return {"ref": ref, **details.model_dump()}

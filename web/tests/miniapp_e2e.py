@@ -47,6 +47,8 @@ class Carrier(Prosta):
                     {
                         "id": i,
                         "time": time,
+                        "duration": 180 if i != 4 else None,
+                        "price": "30,50" if i != 4 else None,
                         "date": day,
                         "free_places": 0 if offset == 2 else n,
                         "car": {"mark": "Mercedes-Benz", "model": "Sprinter"},

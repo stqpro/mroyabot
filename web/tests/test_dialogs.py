@@ -129,6 +129,13 @@ class Dialogs(IsolatedAsyncioTestCase):
         await self.feed("/logout")
         self.assertFalse(await self.state.get_data())
 
+    async def test_sold_out_trip_prioritizes_tracking(self):
+        self.api.schedule.return_value.trips[0].free_places = 0
+        await self.search()
+        follow, reserve = self.sent[-1].reply_markup.inline_keyboard[0]
+        self.assertEqual((follow.text, follow.style), ("Отслеживать", "primary"))
+        self.assertEqual((reserve.text, reserve.style), ("Резерв", None))
+
     async def test_reserve_timeout_blocks_repeat(self):
         await self.state.set_data({"token": "dummy"})
         await self.search()

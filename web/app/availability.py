@@ -36,7 +36,7 @@ class Availability:
         finally:
             self.pending.pop(key, None)
 
-    async def day(self, day, departure, destination):
+    async def day(self, day, departure, destination, earliest, latest):
         key = (day, departure, destination)
         until, entries = self.cache.get(key, (0, None))
         if time.monotonic() >= until:
@@ -46,17 +46,25 @@ class Availability:
         if entries is None:
             return {"date": day, "status": "unknown"}
         current = now()
-        seats = [n for t, n in entries if not expired(day, t, current)]
+        seats = [n for t, n in entries if earliest <= t <= latest and not expired(day, t, current)]
         return {
             "date": day,
             "status": "available" if any(seats) else "full" if seats else "empty",
             "max_places": max(seats, default=0),
         }
 
-    async def week(self, start: date, last: date, departure: str, destination: str):
+    async def week(
+        self, start: date, last: date, departure: str, destination: str, earliest: str, latest: str
+    ):
         return await asyncio.gather(
             *(
-                self.day((start + timedelta(days=i)).isoformat(), departure, destination)
+                self.day(
+                    (start + timedelta(days=i)).isoformat(),
+                    departure,
+                    destination,
+                    earliest,
+                    latest,
+                )
                 for i in range(min(7, (last - start).days + 1))
             )
         )

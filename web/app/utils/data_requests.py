@@ -1,11 +1,12 @@
 """Async prosta.by client. Never log URLs, bodies or exceptions containing personal data."""
 
 import asyncio
+import re
 from datetime import date
 from typing import Annotated, Literal
 
 import aiohttp
-from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from .date_strings import expired, now
 
@@ -48,6 +49,25 @@ class Trip(BaseModel):
     # prosta.by can report negative availability for fully booked trips.
     free_places: Annotated[int, AfterValidator(lambda value: max(0, value))]
     car: dict | None = None
+    price: float | None = None
+    duration: int | None = None
+
+    # Optional display data must never make the entire schedule unusable.
+    @field_validator("price", mode="before")
+    @classmethod
+    def fare(cls, raw):
+        value = str(raw).strip().replace(",", ".")
+        if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?", value):
+            return float(value)
+        return None
+
+    @field_validator("duration", mode="before")
+    @classmethod
+    def minutes(cls, raw):
+        value = str(raw).strip()
+        if re.fullmatch(r"[0-9]{1,4}(?:\.0+)?", value) and 0 < float(value) <= 1440:
+            return int(float(value))
+        return None
 
 
 class Schedule(BaseModel):
@@ -76,6 +96,7 @@ class BookingDetails(BaseModel):
     fio: str
     vehicle: str
     stations: list[Station]
+    price: float | None = None
 
 
 class User(BaseModel):
@@ -280,6 +301,7 @@ class Prosta:
 
             if (
                 user.fio != reviewed.fio
+                or trip.price != reviewed.price
                 or vehicle_name(trip.car) != reviewed.vehicle
                 or pickup(reviewed.stations) != pickup(schedule.stations_1)
             ):

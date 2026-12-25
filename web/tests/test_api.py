@@ -92,6 +92,7 @@ class ApiTests(IsolatedAsyncioTestCase):
         for changed in (
             {"fio": "Петров"},
             {"vehicle": "Sprinter"},
+            {"price": 25},
             {"stations": [Station(id=9, name="Площадь")]},
         ):
             with self.subTest(changed=changed), self.assertRaises(ApiError):
