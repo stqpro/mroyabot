@@ -30,7 +30,7 @@ import {
 } from './api'
 import { useData, Status } from './shared'
 import { Account, Trips } from './account'
-import { dayLabel, seats } from './dates'
+import { bannerAt, dayLabel, seats } from './dates'
 import { Saved, Filters, defaults } from './search'
 import { SearchPanel, Details, type Choice } from './components'
 
@@ -41,6 +41,34 @@ const tabs = [
   ['Профиль', UserRound, 'Профиль', 'Аккаунт prosta.by'],
 ] as const
 type Tab = (typeof tabs)[number][0]
+
+function Hero({ title, subtitle }: { title: string; subtitle: string }) {
+  const [period, setPeriod] = useState(() => bannerAt(Date.now()).period)
+  useEffect(() => {
+    let timer: number
+    function sync() {
+      window.clearTimeout(timer)
+      if (document.hidden) return
+      const { period, delay } = bannerAt(Date.now())
+      setPeriod(period)
+      timer = window.setTimeout(sync, delay)
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('pageshow', sync)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('pageshow', sync)
+    }
+  }, [])
+  return (
+    <div className={'hero ' + period}>
+      <h1>{title}</h1>
+      <span>{subtitle}</span>
+    </div>
+  )
+}
 
 function App() {
   const [dark, setDark] = useState(tg?.colorScheme === 'dark')
@@ -149,10 +177,7 @@ function App() {
             </nav>
           )}
         </header>
-        <div className="hero">
-          <h1>{title}</h1>
-          <span>{subtitle}</span>
-        </div>
+        <Hero title={title} subtitle={subtitle} />
         {!authorized ? (
           <div className="empty login">
             <Send />

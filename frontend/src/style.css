@@ -33,10 +33,12 @@ nav svg { width: 17px; height: 17px }
 nav [aria-pressed=true], .icon:hover { color: var(--accent); background: var(--tint) }
 nav b { background: #2564eb; color: white; border-radius: 10px; font-size: 11px; min-width: 17px; line-height: 17px }
 .hero {
+  --scene: url('./hero-day.webp'); --sky: #fff6db;
   aspect-ratio: 900/220; border-radius: 26px 26px 0 0;
-  background: #daedff url('./road.svg') right center / cover no-repeat;
+  background: linear-gradient(90deg, var(--sky), transparent 42%), var(--sky) var(--scene) right center / cover no-repeat;
   color: #102c57; padding: 5.2% 5%; font-size: clamp(14px, 2vw, 18px);
 }
+.hero.night { --scene: url('./hero-night.webp'); --sky: #e3ddff }
 .dark .hero { filter: brightness(.83) }
 h1 { font-size: clamp(32px, 5vw, 52px); letter-spacing: -.052em; line-height: 1.2; margin-bottom: 6px; font-weight: 820 }
 .hero span { color: #365679; font-weight: 650 }
@@ -111,7 +113,10 @@ dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
   .brand { font-size: 20px; gap: 6px }
   i, .brand i { width: 33px; height: 33px; border-radius: 11px }
   .brand svg { width: 22px; height: 22px }
-  .hero { background-image: linear-gradient(90deg, #daedffdb, #daedff8a 37%, transparent 52%), url('./road.svg'); aspect-ratio: 2.95; padding: 6% 4.5%; border-radius: 20px 20px 0 0; font-size: clamp(10px, 3vw, 15px) }
+  .hero {
+    background-image: linear-gradient(90deg, var(--sky), var(--sky) 37%, transparent 63%), var(--scene);
+    aspect-ratio: 2.95; padding: 6% 4.5%; border-radius: 20px 20px 0 0; font-size: clamp(10px, 3vw, 15px);
+  }
   h1 { font-size: clamp(22px,6.6vw,36px); margin-bottom: 4px }
   .panel, .subscriptions, .hero + .empty { margin-top: -12px; border-radius: 17px }
   .panel { padding: 12px 10px }

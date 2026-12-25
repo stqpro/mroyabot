@@ -1,3 +1,20 @@
+const minskHour = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Minsk',
+  hour: '2-digit',
+  hourCycle: 'h23',
+})
+
+export function bannerAt(now: number) {
+  const hour = Number(minskHour.format(now))
+  const isDay = hour >= 6 && hour < 20
+  const nextHour = isDay ? 20 : hour < 6 ? 6 : 24 + 6
+  const hourMs = 3_600_000
+  return {
+    period: isDay ? 'day' : 'night',
+    delay: (nextHour - hour) * hourMs - (now % hourMs),
+  }
+}
+
 export function dayLabel(
   day: string,
   opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' },
