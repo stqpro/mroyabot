@@ -11,7 +11,8 @@ import {
 } from 'lucide-react'
 import { request, type Journey, type TicketMode, type Route } from './api'
 import { useData, Status } from './shared'
-import { dayLabel } from './dates'
+import { TripTools } from './planning'
+import { countdown, dayLabel } from './dates'
 import { haptic, useBackButton, useClosingConfirmation } from './telegram'
 
 type Profile = { authenticated: false } | { authenticated: true; client_id: string; fio: string | null }
@@ -331,6 +332,10 @@ export function Trips({
               </div>
             )}
             {t.price != null && t.price !== '' && <strong>{t.price} руб.</strong>}
+            {mode === 'booking' &&
+              !t.cancelled &&
+              confirm !== t.id &&
+              countdown(t.date, t.time, Date.now()) && <TripTools ticket={t} />}
             {confirm === t.id ? (
               <div className="warning">
                 <strong>

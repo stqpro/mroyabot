@@ -32,7 +32,8 @@ import {
 } from './api'
 import { useData, Status } from './shared'
 import { Account, Trips } from './account'
-import { bannerAt, dayLabel, seats } from './dates'
+import { FindNext } from './planning'
+import { bannerAt, dayLabel, seats, arrival, travelTime, fare } from './dates'
 import { launchRef, useBackButton, haptic } from './telegram'
 import { Saved, Filters, defaults, NextTrip } from './search'
 import { SearchPanel, Details, type Choice } from './components'
@@ -179,6 +180,19 @@ function App() {
     (t) =>
       t.time >= filter.from && (!filter.to || t.time <= filter.to) && t.free_places >= filter.minimum,
   )
+  const needsDate = !filtered?.some((t) => t.free_places > 0)
+  const findNext = journey && directory.data && schedule.data && (
+    <FindNext
+      key={JSON.stringify([journey, filter])}
+      journey={journey}
+      last={directory.data.last_day}
+      filter={filter}
+      choose={(date) => {
+        select({ ...journey, date })
+        window.scrollTo(0, 0)
+      }}
+    />
+  )
   useEffect(() => {
     if (!search || !authorized || choice) return
     const tick = () => {
@@ -238,7 +252,12 @@ function App() {
             />
           ) : (
             <>
-              <SearchPanel directory={directory.data} journey={journey} change={select}>
+              <SearchPanel
+                schedule={schedule.data}
+                directory={directory.data}
+                journey={journey}
+                change={select}
+              >
                 <Saved
                   saved={saved ?? directory.data}
                   journey={journey}
@@ -269,7 +288,13 @@ function App() {
                   go('Поездки')
                 }}
               />
-              <Filters filter={filter} change={setFilter} refresh={refresh} />
+              <Filters
+                updated={schedule.data?.updated_at}
+                filter={filter}
+                change={setFilter}
+                refresh={refresh}
+              />
+              {needsDate && findNext}
               {!schedule.data ? (
                 <Status rows={4} error={schedule.error} retry={refresh} />
               ) : !schedule.data.trips.length ? (
@@ -308,7 +333,7 @@ function App() {
                     )
                     return (
                       <button
-                        className="row"
+                        className="row departure"
                         key={trip.id}
                         onClick={() => {
                           haptic()
@@ -322,14 +347,24 @@ function App() {
                           })
                         }}
                       >
-                        <strong className="time">{trip.time}</strong>
+                        <span className="timing">
+                          <strong className="time">{trip.time}</strong>
+                          {trip.duration && (
+                            <small>
+                              ≈ {arrival(trip.time, trip.duration)} · {travelTime(trip.duration)}
+                            </small>
+                          )}
+                        </span>
                         <span className="vehicle">
                           <BusFront />
                           {trip.vehicle || 'Маршрутка'}
                         </span>
-                        <span className={'seats ' + (!free ? 'full' : free < 3 ? 'few' : '')}>
-                          <UsersRound />
-                          {seats(free)}
+                        <span className="cost">
+                          {trip.price != null && <strong>{fare(trip.price)}</strong>}
+                          <span className={'seats ' + (!free ? 'full' : free < 3 ? 'few' : '')}>
+                            <UsersRound />
+                            {seats(free)}
+                          </span>
                         </span>
                         <span className={'action' + (!free ? ' watch' : '')}>
                           {watched ? (
@@ -354,6 +389,7 @@ function App() {
                   })}
                 </div>
               )}
+              {!needsDate && findNext}
             </>
           )
         ) : tab === 'Профиль' ? (

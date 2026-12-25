@@ -41,3 +41,38 @@ export function seats(n: number) {
           : 'мест')
   )
 }
+
+export function travelTime(minutes: number) {
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return [hours && hours + ' ч', rest && rest + ' мин'].filter(Boolean).join(' ')
+}
+
+export function arrival(time: string, duration: number) {
+  const [hours, minutes] = time.split(':').map(Number)
+  const end = hours * 60 + minutes + duration
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return pad(Math.floor(end / 60) % 24) + ':' + pad(end % 60) + (end >= 1440 ? ' +1' : '')
+}
+
+export function fare(price: number, places = 1) {
+  const total = (Math.round(price * 100) * places) / 100
+  return (
+    total.toLocaleString('ru-RU', { minimumFractionDigits: Number.isInteger(total) ? 0 : 2 }) + ' BYN'
+  )
+}
+
+export function countdown(day: string, time: string, now: number) {
+  // Published departures use Minsk (UTC+3) regardless of the passenger's time zone.
+  const start = Date.parse(day + 'T' + time + ':00+03:00')
+  const minutes = Math.ceil((start - now) / 60000)
+  if (!(minutes > 0)) return ''
+  const days = Math.floor(minutes / 1440)
+  return [days && days + ' д', travelTime(minutes % 1440)].filter(Boolean).join(' ')
+}
+
+export const periods = [
+  ['Утро', '00:00', '11:59'],
+  ['День', '12:00', '17:59'],
+  ['Вечер', '18:00', '23:59'],
+] as const

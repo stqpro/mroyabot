@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react'
-import type { Directory, Journey } from './api'
+import type { Day, Directory, Journey } from './api'
 import { dayLabel, shift } from './dates'
 import { useData } from './shared'
 import { useBackButton, haptic } from './telegram'
 
-type Day = { date: string; status: 'available' | 'full' | 'empty' | 'unknown'; max_places?: number }
-const labels = { available: 'Есть места', full: 'Нет мест', empty: 'Нет рейсов', unknown: 'Нет данных' }
+export const labels = {
+  available: 'Есть места',
+  full: 'Нет мест',
+  empty: 'Нет рейсов',
+  unknown: 'Нет данных',
+}
 
 export function Calendar({
   directory,

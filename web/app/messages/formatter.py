@@ -21,8 +21,8 @@ def keyboard(*labels: str, width=2):
     )
 
 
-def button(text, data):
-    return InlineKeyboardButton(text=text, callback_data=data.pack())
+def button(text, data, *, style=None):
+    return InlineKeyboardButton(text=text, callback_data=data.pack(), style=style)
 
 
 def inline(*rows):
@@ -73,7 +73,11 @@ def trip_buttons(ref, free):
     if free < 4:
         rows.append(
             [
-                button("Отслеживать", Choice(ref=ref, action="follow")),
+                button(
+                    "Отслеживать",
+                    Choice(ref=ref, action="follow"),
+                    style="primary" if not free else None,
+                ),
                 button("Резерв", Choice(ref=ref, action="reserve")),
             ]
         )

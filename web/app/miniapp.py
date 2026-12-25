@@ -15,7 +15,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.utils.web_app import safe_parse_webapp_init_data
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,7 @@ from app.utils.data_requests import (
     ApiError,
     Journey,
     Prosta,
+    Time,
     UncertainResult,
 )
 from app.utils.date_strings import expired, now
@@ -139,9 +140,26 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
         return result
 
     @app.get("/api/calendar")
-    async def calendar(uid: UserID, departure: str, destination: str, date: Date):
+    async def calendar(
+        uid: UserID,
+        departure: str,
+        destination: str,
+        date: Date,
+        days: Annotated[int, Query(ge=1, le=7)] = 7,
+        earliest: Time = "00:00",
+        latest: Time = "23:59",
+    ):
+        if earliest > latest:
+            raise HTTPException(422, "Проверьте интервал отправления.")
         last = await validate_route(departure, destination, date)
-        return await availability.week(date, last, departure, destination)
+        return await availability.week(
+            date,
+            min(last, date + timedelta(days=days - 1)),
+            departure,
+            destination,
+            earliest,
+            latest,
+        )
 
     @app.get("/api/notifications/{ref}")
     async def open_notification(uid: UserID, ref: str):
@@ -185,11 +203,14 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
     async def trips(uid: UserID, departure: str, destination: str, date: Date):
         result = await schedule(departure, destination, date.isoformat())
         return {
+            "updated_at": now().isoformat(),
             "trips": [
                 {
                     "id": t.id,
                     "time": t.time,
                     "free_places": t.free_places,
+                    "price": t.price,
+                    "duration": t.duration,
                     "vehicle": " ".join(
                         str(t.car[k]) for k in ("mark", "model") if t.car and t.car.get(k)
                     ),

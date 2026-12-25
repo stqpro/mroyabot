@@ -141,6 +141,46 @@ class MiniAppTests(MiniAppCase):
         self.api.schedule.side_effect = ApiError("Расписание недоступно.")
         await self.call("trips", 502, params=self.search)
 
+    async def test_fares_and_durations_are_optional(self):
+        for price, duration, expected in [
+            (30, 180, (30, 180)),
+            ("18,50", "90", (18.5, 90)),
+            (0, 0, (0, None)),
+            (-1, -60, (None, None)),
+            ({"price": 25}, "bad", (None, None)),
+        ]:
+            with self.subTest(price=price):
+                trip = Trip(
+                    **self.trip.model_dump(exclude={"price", "duration"}),
+                    price=price,
+                    duration=duration,
+                )
+                self.api.schedule.return_value = Schedule(trips=[trip])
+                result = await self.call("trips", params=self.search)
+                item = result["trips"][0]
+                self.assertEqual((item["price"], item["duration"]), expected)
+                self.assertTrue(result["updated_at"].endswith("+03:00"))
+
+    async def test_filtered_calendar_reuses_public_schedule(self):
+        self.api.schedule.return_value = Schedule(
+            trips=[
+                Trip(id=1, date=self.day, time="08:30", free_places=3),
+                Trip(id=2, date=self.day, time="18:00", free_places=1),
+            ]
+        )
+        search = {**self.search, "days": 1}
+        (morning,) = await self.call("calendar", params={**search, "latest": "11:59"})
+        (evening,) = await self.call("calendar", params={**search, "earliest": "18:00"})
+        self.assertEqual((morning["max_places"], evening["max_places"]), (3, 1))
+        self.api.schedule.assert_awaited_once()
+        for invalid in [
+            {"days": 8},
+            {"days": 0},
+            {"earliest": "24:00"},
+            {"earliest": "12:00", "latest": "11:00"},
+        ]:
+            await self.call("calendar", 422, params={**search, **invalid})
+
     async def test_calendar_boundaries_and_partial_failures(self):
         day = now().date()
 
@@ -454,3 +494,42 @@ class AccountTests(MiniAppCase):
         )
         self.api.tickets.assert_awaited_once_with("private-token", "booking")
         self.assertEqual(await self.call("tickets/next", auth=signed(43)), {"ticket": None})
+
+    async def test_calendar_file_only_sent_to_booking_owner(self):
+        await self.login()
+        path = "tickets/7/calendar"
+        ticket = Ticket(
+            id=7,
+            date="2031-01-01",
+            time="1:10:00",
+            city_1="Минск",
+            city_2="Слоним",
+            closed=0,
+            status=1,
+            driver={"phone": "private"},
+            station_1={"name": "Вокзал, платформа; 2\r\nATTENDEE:пример " + "Я" * 80},
+        )
+        await self.call(path, 403, auth=signed(43), method="POST")
+        for changed in [
+            {"id": 8},
+            {"closed": 1},
+            {"status": 5},
+            {"date": "2000-01-01"},
+            {"time": "25:00"},
+        ]:
+            self.api.tickets.return_value = [ticket.model_copy(update=changed)]
+            await self.call(path, 404, method="POST")
+        self.bot.send_document.assert_not_awaited()
+        self.api.tickets.return_value = [ticket]
+        await self.call(path, method="POST")
+        await self.call(path, 429, method="POST")
+        self.bot.send_document.assert_awaited_once()
+        uid, doc = self.bot.send_document.await_args.args
+        self.assertEqual(uid, 42)
+        self.assertTrue(doc.filename.endswith(".ics"))
+        self.assertTrue(all(len(line) <= 75 for line in doc.data.split(b"\r\n")))
+        content = doc.data.decode().replace("\r\n ", "")
+        self.assertIn("DTSTART:20301231T221000Z", content)
+        self.assertIn(r"LOCATION:Вокзал\, платформа\; 2\nATTENDEE", content)
+        self.assertNotIn("private", content)
+        self.assertNotIn("\r\nATTENDEE", content)

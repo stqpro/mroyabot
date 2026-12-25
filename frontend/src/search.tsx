@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CornerUpLeft,
   Ticket,
@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Route, SavedRoutes, Journey, NextTicket } from './api'
-import { dayLabel } from './dates'
+import { countdown, dayLabel, periods } from './dates'
 import { useData } from './shared'
 
 export function NextTrip({
@@ -26,7 +26,20 @@ export function NextTrip({
 }) {
   const { data } = useData<{ ticket: NextTicket | null }>('tickets/next', revision, true)
   const ticket = data?.ticket
-  if (!ticket) return null
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!ticket) return
+    const tick = () => setNow(Date.now())
+    tick()
+    const timer = setInterval(tick, 15000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [ticket])
+  const remaining = ticket && countdown(ticket.date, ticket.time, now)
+  if (!ticket || !remaining) return null
   const canReturn = routes.some(([a, b]) => a === ticket.destination && b === ticket.departure)
   return (
     <section className="next-trip" aria-label="Ближайшая поездка">
@@ -41,6 +54,7 @@ export function NextTrip({
           <strong>
             {ticket.departure} → {ticket.destination}
           </strong>
+          <small className="remaining">До отправления · {remaining}</small>
           {ticket.pickup && <small>Посадка · {ticket.pickup}</small>}
         </span>
         <ChevronRight />
@@ -132,9 +146,11 @@ export function Saved({
 export const defaults = { from: '', to: '', minimum: 0 }
 export function Filters({
   filter,
+  updated,
   change,
   refresh,
 }: {
+  updated?: string
   filter: typeof defaults
   change: (v: typeof defaults) => void
   refresh: () => void
@@ -155,6 +171,30 @@ export function Filters({
         <button className="icon" aria-label="Обновить расписание" onClick={refresh}>
           <RefreshCw />
         </button>
+      </div>
+      <div className="schedule-tools">
+        <div className="periods" aria-label="Время отправления">
+          {periods.map(([name, from, to]) => {
+            const selected = filter.from === from && filter.to === to
+            return (
+              <button
+                key={name}
+                aria-pressed={selected}
+                onClick={() => change({ ...filter, from: selected ? '' : from, to: selected ? '' : to })}
+              >
+                {name}
+              </button>
+            )
+          })}
+        </div>
+        {updated && (
+          <small className="updated">
+            Обновлено{' '}
+            <time dateTime={updated}>
+              {new Date(updated).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Minsk' })}
+            </time>
+          </small>
+        )}
       </div>
       {(open || !!active) && (
         <div className="filters stack">

@@ -7,8 +7,20 @@ export type Directory = SavedRoutes & {
   last_day: string
   version: string
 }
-export type Trip = { id: number; time: string; free_places: number; vehicle: string }
-export type Schedule = { trips: Trip[]; can_follow_date: boolean }
+export type Day = {
+  date: string
+  status: 'available' | 'full' | 'empty' | 'unknown'
+  max_places?: number
+}
+export type Trip = {
+  price: number | null
+  duration: number | null
+  id: number
+  time: string
+  free_places: number
+  vehicle: string
+}
+export type Schedule = { updated_at: string; trips: Trip[]; can_follow_date: boolean }
 export type Journey = { departure: string; destination: string; date: string }
 export type NextTicket = Journey & { time: string; pickup: string }
 export type NotificationTarget = Journey & { time: string; trip_id: number | null; places: number }
@@ -31,6 +43,7 @@ interface WebApp {
   enableClosingConfirmation?(): void
   disableClosingConfirmation?(): void
   colorScheme: 'dark' | 'light'
+  openTelegramLink?(url: string): void
   ready(): void
   expand(): void
   close(): void

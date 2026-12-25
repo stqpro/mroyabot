@@ -17,15 +17,18 @@ import {
   request,
   tg,
   type Directory,
+  type Day,
+  type Schedule,
   type Journey,
   type Subscription,
   type Trip,
   type TicketMode,
 } from './api'
 
-import { dayLabel, shift, seats } from './dates'
+import { dayLabel, shift, seats, fare, arrival, travelTime } from './dates'
 import { Account } from './account'
-import { Calendar } from './calendar'
+import { useData } from './shared'
+import { Calendar, labels } from './calendar'
 import { haptic, useBackButton, useClosingConfirmation } from './telegram'
 
 function City({
@@ -61,11 +64,13 @@ function City({
 export function SearchPanel({
   children,
   directory,
+  schedule,
   journey,
   change,
 }: {
   children: ReactNode
   directory: Directory
+  schedule?: Schedule
   journey: Journey
   change: (j: Journey) => void
 }) {
@@ -79,6 +84,18 @@ export function SearchPanel({
   const [calendar, setCalendar] = useState(false)
   const [first, setFirst] = useState(() => calendarStart(date))
   const start = date < first || date > shift(first, 4) ? calendarStart(date) : first
+  const params = new URLSearchParams({ departure, destination, date: start, days: '5' })
+  // Wait for the selected date to populate the shared calendar cache.
+  const selectedStatus = schedule?.trips.some((t) => t.free_places > 0)
+    ? 'available'
+    : schedule?.trips.length
+      ? 'full'
+      : 'empty'
+  const days = useData<Day[]>(
+    schedule ? 'calendar?' + params : null,
+    schedule ? Date.parse(schedule.updated_at) : 0,
+    true,
+  )
   return (
     <section className="panel" aria-label="Поиск рейсов">
       <div className="cities">
@@ -117,6 +134,10 @@ export function SearchPanel({
       <div className="dates">
         {Array.from({ length: 5 }, (_, i) => {
           const day = shift(start, i)
+          const status =
+            day === date && schedule
+              ? selectedStatus
+              : (days.data?.[i]?.status ?? (days.error ? 'unknown' : undefined))
           const label =
             day === today
               ? 'Сегодня'
@@ -131,6 +152,13 @@ export function SearchPanel({
             >
               <small>{label}</small>
               {dayLabel(day, { day: 'numeric', month: 'short' }).replace('.', '')}
+              <span
+                className="day-dot"
+                data-status={status}
+                role="img"
+                aria-label={status ? labels[status] : 'Проверяем места'}
+                title={status ? labels[status] : undefined}
+              />
             </button>
           )
         })}
@@ -250,6 +278,20 @@ export function Details({
         <div className="when">
           {dayLabel(item.date)} {time && ' · ' + time}
         </div>
+        {trip && !message && !checkout && (trip.price != null || trip.duration) && (
+          <div className="route-meta">
+            {trip.duration && (
+              <small>
+                Прибытие ≈ {arrival(trip.time, trip.duration)} · В пути {travelTime(trip.duration)}
+              </small>
+            )}
+            {trip.price != null && (
+              <small>
+                {fare(trip.price)} за место{places > 1 ? ' · Всего ' + fare(trip.price, places) : ''}
+              </small>
+            )}
+          </div>
+        )}
         {message ? (
           <>
             <p className="success">
@@ -327,13 +369,13 @@ export function Details({
                 {error}
               </p>
             )}
-            {trip && (
+            {chat && (
               <button className="action primary" disabled={busy} onClick={() => setCheckout(true)}>
-                {chat ? 'Забронировать' : 'Встать в резерв'}
+                Забронировать
               </button>
             )}
             <button
-              className={trip ? 'link secondary' : 'action primary' + (remove ? ' danger' : '')}
+              className={chat ? 'link secondary' : 'action primary' + (remove ? ' danger' : '')}
               disabled={busy}
               onClick={submit}
             >
@@ -346,6 +388,11 @@ export function Details({
                 </>
               )}
             </button>
+            {trip && !chat && (
+              <button className="link secondary" disabled={busy} onClick={() => setCheckout(true)}>
+                Встать в резерв
+              </button>
+            )}
           </>
         )}
       </div>
@@ -353,7 +400,13 @@ export function Details({
   )
 }
 
-type Preview = { ref: string; fio: string; vehicle: string; stations: { id: number; name: string }[] }
+type Preview = {
+  price: number | null
+  ref: string
+  fio: string
+  vehicle: string
+  stations: { id: number; name: string }[]
+}
 
 function Checkout({
   journey,
@@ -447,6 +500,7 @@ function Checkout({
         <strong>
           {preview.fio} · {seats(places)}
         </strong>
+        {preview.price != null && <small>Стоимость · {fare(preview.price, places)}</small>}
         {preview.vehicle && <small>{preview.vehicle}</small>}
       </div>
       {reserve ? (

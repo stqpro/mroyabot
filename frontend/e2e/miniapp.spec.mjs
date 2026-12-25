@@ -19,6 +19,9 @@ async function open(page, link = '', native = true) {
           initData: init,
           initDataUnsafe: { start_param: start },
           isVersionAtLeast: () => native,
+          openTelegramLink(url) {
+            this.shareLink = url
+          },
           ready() {},
           expand() {},
           close() {},
@@ -85,6 +88,7 @@ test('notification opens exact trip, Telegram back, booking, reverse search and 
   await button(page, 'Забронировать').click()
   await login(page, '+375290000000')
   await expect(button(page, 'Подтвердить бронь')).toBeDisabled()
+  await expect(dialog).toContainText('Стоимость · 61 BYN')
   await page.getByLabel('Остановка посадки').selectOption('5')
   await button(page, 'Подтвердить бронь').click()
   await expect(dialog).toContainText('Бронь оформлена')
@@ -92,9 +96,18 @@ test('notification opens exact trip, Telegram back, booking, reverse search and 
   expect(await page.evaluate(() => Telegram.WebApp.buzz)).toContain('success')
   await button(page, 'Мои поездки').click()
   await expect(button(page, 'Отменить бронь')).toBeVisible()
+  await button(page, 'В календарь').click()
+  await expect(page.getByText(/Файл .ics отправлен/)).toBeVisible()
+  await button(page, 'Поделиться').click()
+  const share = new URL(await page.evaluate(() => Telegram.WebApp.shareLink))
+  expect(share.origin + share.pathname).toBe('https://t.me/share/url')
+  expect(share.searchParams.get('text')).toContain('Минск → Слоним')
+  expect(share.searchParams.get('text')).toContain('09:00')
+  expect(share.searchParams.get('text')).not.toMatch(/Иванов|37529|Вокзал|№|Автовокзал/i)
   await back(page)
   const card = page.getByRole('region', { name: 'Ближайшая поездка' })
   await expect(card).toContainText('09:00')
+  await expect(card).toContainText('До отправления')
   await expect(card).toContainText('Автовокзал Центральный')
   const search = page.waitForRequest((r) => r.url().includes('/api/trips?'))
   await button(page, 'Найти обратный рейс').click()
@@ -188,14 +201,97 @@ test('Telegram start parameter rechecks sold-out trip and offers reserve, never 
   await expect(dialog).toContainText('10:45')
   await expect(dialog.locator('.counter b')).toHaveText('2')
   await expect(button(page, 'Забронировать')).toHaveCount(0)
+  await expect(dialog.locator('.primary')).toHaveText('Отслеживать')
+  await expect(dialog.locator('.secondary')).toHaveText('Встать в резерв')
   await button(page, 'Встать в резерв').click()
   await login(page, '+375290000001')
   await button(page, 'Подтвердить резерв').click()
   await expect(dialog).toContainText('Заявка на резерв создана')
   await button(page, 'Мои поездки').click()
   await expect(button(page, 'Отменить резерв')).toBeVisible()
+  await expect(button(page, 'В календарь')).toHaveCount(0)
   const next = page.waitForResponse((r) => r.url().endsWith('/api/tickets/next'))
   await back(page)
   expect(await (await next).json()).toEqual({ ticket: null })
   await expect(page.getByRole('region', { name: 'Ближайшая поездка' })).toHaveCount(0)
+})
+
+test('fares, arrival, presets, update timestamp and tracking on a small screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 710 })
+  await open(page, 'date')
+  await expect(page.locator('.updated')).toHaveText(/Обновлено \d\d:\d\d:\d\d/)
+  const rows = page.locator('.departure')
+  await expect(rows).toHaveCount(5)
+  await expect(rows.first()).toContainText('30,50 BYN')
+  await expect(rows.first()).toContainText('≈ 10:30 · 3 ч')
+  await expect(rows.nth(3)).not.toContainText('BYN')
+  await expect(rows.nth(3)).not.toContainText('≈')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await button(page, 'День').click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('14:30')
+  await button(page, 'Вечер').click()
+  await expect(rows).toContainText('18:00')
+  await rows.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('.primary')).toHaveText('Забронировать')
+  await button(page, 'Увеличить').click()
+  await expect(dialog.locator('.primary')).toHaveText('Отслеживать')
+  await expect(dialog).toContainText('Всего 61 BYN')
+  await button(page, 'Уменьшить').click()
+  await expect(dialog.locator('.primary')).toHaveText('Забронировать')
+  await button(page, 'Закрыть').click()
+  await button(page, 'Утро').click()
+  await expect(rows).toHaveCount(3)
+  await rows.last().click()
+  await dialog.locator('.primary').click()
+  await button(page, 'Готово').click()
+  await expect(rows.last()).toContainText('Слежу')
+  await rows.last().click()
+  await expect(dialog.locator('.primary')).toHaveText('Обновить подписку')
+  await button(page, 'Закрыть').click()
+  await button(page, 'Утро').click()
+  await expect(rows).toHaveCount(5)
+})
+
+test('date strip and next available date use live schedule and handle partial failures', async ({
+  page,
+}) => {
+  const { day } = await open(page, 'date')
+  const dots = page.locator('.day-dot')
+  for (const [index, status] of [
+    [1, 'available'],
+    [2, 'full'],
+    [3, 'empty'],
+    [4, 'unknown'],
+  ]) {
+    await expect(dots.nth(index)).toHaveAttribute('data-status', status)
+  }
+  await dots.nth(2).click()
+  await button(page, 'Вечер').click()
+  await button(page, 'Найти ближайшую дату с местами').click()
+  await expect(page.getByText('Часть дат не удалось проверить.')).toBeVisible()
+  const request = page.waitForRequest((r) => r.url().includes('/api/trips?'))
+  await page.locator('.next-date .action').click()
+  const chosen = new URL((await request).url()).searchParams.get('date')
+  expect(Date.parse(chosen) - Date.parse(day)).toEqual(4 * 86400000)
+  await expect(page.locator('.departure')).toHaveCount(1)
+  await expect(page.locator('.departure')).toContainText('18:00')
+})
+
+test('next date respects seats and evening across weeks and stops at the last day', async ({ page }) => {
+  await open(page, 'date')
+  await button(page, 'Фильтры').click()
+  await button(page, '2+').click()
+  await button(page, 'Вечер').click()
+  const searches = []
+  page.on('request', (r) => {
+    const url = new URL(r.url())
+    if (url.pathname === '/api/calendar' && url.searchParams.has('earliest'))
+      searches.push(url.searchParams)
+  })
+  await button(page, 'Найти ближайшую дату с местами').click()
+  await expect(page.getByText(/подходящих мест не найдено/)).toBeVisible()
+  expect(searches).toHaveLength(5)
+  expect(searches.every((s) => s.get('earliest') === '18:00')).toBe(true)
 })
