@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import time
 from secrets import token_urlsafe
@@ -10,6 +11,7 @@ from . import ticket_alerts
 from .messages.formatter import notification
 from .utils import dbworker as db
 from .utils.date_strings import expired
+from .utils.traffic import CarrierBusy
 
 log = logging.getLogger(__name__)
 
@@ -30,33 +32,60 @@ class PollSchedule:
         )
 
 
-async def scan(api, include_dates=False, include_seats=True):
+async def scan(api, include_dates=False, include_seats=True, *, guard=None, missed=0, spread=0):
     if not (include_dates or include_seats):
         return
+    started = time.monotonic()
     await db.clear_expired()
-    limit = asyncio.Semaphore(3)
+    routes = await db.routes(include_dates, include_seats)
+    tasks = iter(enumerate(routes))
+    stop = asyncio.Event()
+    successful = failed = 0
 
-    async def check(day, departure, destination):
-        async with limit:
+    async def worker():
+        nonlocal successful, failed
+        for index, (day, departure, destination) in tasks:
+            # Three workers share one timeline. No queue of sleeping tasks per route.
+            delay = started + spread * index / len(routes) - time.monotonic()
+            if delay > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), delay)
+            if stop.is_set():
+                return
             try:
-                schedule = await api.schedule(day, departure, destination)
+                schedule = await api.schedule(day, departure, destination, availability_only=True)
                 await db.enqueue(
                     day, departure, destination, schedule.trips, include_dates, include_seats
                 )
-                return True
+                successful += 1
+            except CarrierBusy:
+                stop.set()
+                return
             except Exception as exc:  # noqa: BLE001 - isolate individual recipients and routes
+                failed += 1
                 log.warning("Schedule check failed (%s)", type(exc).__name__)
-                return False
 
-    routes = await db.routes(include_dates, include_seats)
-    results = await asyncio.gather(*(check(*args) for args in routes))
+    # Leave headroom for the next minute. Unchecked groups retain their old
+    # timestamps and go first next time. The scan has no carrier writes.
+    try:
+        async with asyncio.timeout(56):
+            await asyncio.gather(*(worker() for _ in range(min(3, len(routes)))))
+    except TimeoutError:
+        log.warning("Schedule scan exceeded its time budget")
+    elapsed = time.monotonic() - started
     log.info(
-        "Schedule scan seats=%s dates=%s routes=%d successful=%d",
+        "Schedule scan seats=%s dates=%s routes=%d successful=%d failed=%d skipped=%d elapsed=%.2fs missed=%d",
         include_seats,
         include_dates,
         len(routes),
-        sum(results),
+        successful,
+        failed,
+        len(routes) - successful - failed,
+        elapsed,
+        missed,
     )
+    if guard:
+        await guard.record_scan(len(routes), successful, failed, elapsed, missed)
 
 
 def retry_delay(exc, attempts):

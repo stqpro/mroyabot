@@ -118,6 +118,13 @@ class Subscriptions(IsolatedAsyncioTestCase):
         self.assertIsNone(changed.pending)
         self.assertEqual(changed.checked_at, item.checked_at)
 
+    async def test_missed_groups_get_priority_without_splitting_a_route(self):
+        await db.follow(42, self.j)
+        await db.follow(43, self.j.model_copy(update={"time": "09:30"}))
+        await db.follow(44, self.j.model_copy(update={"destination": "В"}))
+        await db.enqueue(self.day, "А", "Б", [], False)
+        self.assertEqual(await db.routes(False), [(self.day, "А", "В"), (self.day, "А", "Б")])
+
     async def test_unsubscribe_before_delivery(self):
         await db.follow(42, self.j)
         await scan(self.api)

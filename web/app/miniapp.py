@@ -36,6 +36,7 @@ from app.utils.data_requests import (
     UncertainResult,
 )
 from app.utils.date_strings import expired, now
+from app.utils.traffic import CarrierBusy, CarrierGuard
 from app.web_account import Form, account_router
 from config.storage import create_storage
 
@@ -106,6 +107,10 @@ def create_app(
 
     @app.exception_handler(ApiError)
     async def upstream_error(request, exc):
+        if isinstance(exc, CarrierBusy):
+            return JSONResponse(
+                {"detail": str(exc)}, status_code=503, headers={"Retry-After": str(exc.seconds)}
+            )
         if request.url.path == "/api/auth/verify":
             return JSONResponse(
                 {"detail": "Не удалось войти. Проверьте код или запросите новый через минуту."},
@@ -338,7 +343,9 @@ async def main():
         ):
             app = create_app(
                 bot,
-                Prosta(http),
+                Prosta(
+                    http, guard=CarrierGuard(storage.redis, config.intervals.requests_per_second)
+                ),
                 Actions(storage.redis, bot.id),
                 storage,
                 intervals=config.intervals,

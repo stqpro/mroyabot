@@ -16,6 +16,7 @@ from peewee import (
     PeeweeException,
     SqliteDatabase,
     TextField,
+    fn,
 )
 
 from .data_requests import Journey, Trip
@@ -298,10 +299,15 @@ def enabled(dates=True, seats=True):
 
 @query
 def routes(include_dates: bool, include_seats=True):
-    rows = Subscription.select(
-        Subscription.day, Subscription.departure, Subscription.destination
-    ).where(Subscription.pending.is_null(), enabled(include_dates, include_seats))
-    return list(rows.distinct().tuples())
+    fields = (Subscription.day, Subscription.departure, Subscription.destination)
+    oldest = fn.MIN(fn.COALESCE(Subscription.checked_at, 0))
+    rows = (
+        Subscription.select(*fields)
+        .where(Subscription.pending.is_null(), enabled(include_dates, include_seats))
+        .group_by(*fields)
+        .order_by(oldest, *fields)
+    )
+    return list(rows.tuples())
 
 
 @query

@@ -26,6 +26,7 @@ class Carrier(Prosta):
     """Only replace transport so the normal validation and order checks run."""
 
     def __init__(self):
+        self.guard = None
         self.items = defaultdict(list)
 
     async def _request(self, path, *, params=None, json=None, **kwargs):

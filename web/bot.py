@@ -19,6 +19,7 @@ from app.utils.actions import Actions
 from app.utils.config_reader import Config, ConfigurationError, load_config
 from app.utils.data_requests import Prosta
 from app.utils.date_strings import MINSK
+from app.utils.traffic import CarrierGuard
 from config.storage import create_storage
 
 COMMANDS = [
@@ -106,8 +107,12 @@ def scheduler_for(bot, api, actions, storage, config):
 
     async def check_routes():
         elapsed = (datetime.now(MINSK) - start).total_seconds()
-        seats, dates = polls.due(max(0, int(elapsed // 60)))
-        await scan(api, include_dates=dates, include_seats=seats)
+        minute = max(0, int(elapsed // 60))
+        missed = max(0, minute - polls.last - 1)
+        seats, dates = polls.due(minute)
+        await scan(
+            api, include_dates=dates, include_seats=seats, guard=api.guard, missed=missed, spread=45
+        )
 
     scheduler.add_job(check_routes, "interval", minutes=1, next_run_time=start)
     scheduler.add_job(
@@ -134,7 +139,9 @@ async def main():
             await create_bot(config) as bot,
             aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
         ):
-            api = Prosta(http)
+            api = Prosta(
+                http, guard=CarrierGuard(storage.redis, config.intervals.requests_per_second)
+            )
             actions = Actions(storage.redis, bot.id)
             dp = dispatcher(config.admin_id, storage, api, actions, config.webapp_url)
             await bot.set_my_commands(COMMANDS)

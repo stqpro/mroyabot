@@ -11,6 +11,7 @@ from ..messages.formatter import button, inline, keyboard, route
 from ..utils import dbworker as db
 from ..utils.actions import Remove
 from ..utils.data_requests import ApiError
+from ..utils.traffic import CarrierGuard
 
 log = logging.getLogger(__name__)
 
@@ -102,9 +103,12 @@ async def unfollow(query: CallbackQuery, callback_data: Remove):
         )
 
 
-async def stats(message: Message):
+async def stats(message: Message, actions):
     users, total = await db.stats()
-    await message.answer(f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}")
+    summary = await CarrierGuard(actions.redis).summary()
+    await message.answer(
+        f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}" + summary
+    )
 
 
 async def stale(query: CallbackQuery):

@@ -11,9 +11,10 @@ class ConfigurationError(ValueError):
 
 @dataclass(frozen=True)
 class Intervals:
-    seats: int = 3
+    seats: int = 1
     dates: int = 5
     delivery: int = 20
+    requests_per_second: int = 4
 
     @classmethod
     def load(cls):
@@ -24,9 +25,10 @@ class Intervals:
             return int(raw)
 
         return cls(
-            read("SEAT_CHECK_MINUTES", 3, 1440),
-            read("DATE_CHECK_MINUTES", 5, 1440),
-            read("DELIVERY_SECONDS", 20, 300),
+            read("SEAT_CHECK_MINUTES", cls.seats, 1440),
+            read("DATE_CHECK_MINUTES", cls.dates, 1440),
+            read("DELIVERY_SECONDS", cls.delivery, 300),
+            read("PROSTA_REQUESTS_PER_SECOND", cls.requests_per_second, 20),
         )
 
 

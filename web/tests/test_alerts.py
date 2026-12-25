@@ -17,7 +17,7 @@ from app.utils.date_strings import MINSK, now
 
 class Cadence(TestCase):
     def test_independent_ticks(self):
-        poll = PollSchedule(Intervals())
+        poll = PollSchedule(Intervals(seats=3))
         ticks = [poll.due(i) for i in range(16)]
         self.assertEqual([i for i, (s, _) in enumerate(ticks) if s], [0, 3, 6, 9, 12, 15])
         self.assertEqual([i for i, (_, d) in enumerate(ticks) if d], [0, 5, 10, 15])

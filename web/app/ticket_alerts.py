@@ -13,6 +13,7 @@ from .itinerary import ticket_time
 from .utils import dbworker as db
 from .utils.data_requests import AccessDenied, Ticket, vehicle_name
 from .utils.date_strings import MINSK, now
+from .utils.traffic import CarrierBusy
 
 log = logging.getLogger(__name__)
 LEADS = (1440, 180, 60, 30)
@@ -196,6 +197,8 @@ async def monitor(api, storage, bot_id):
                 if token and not denied:
                     try:
                         tickets = await api.all_tickets(token)
+                    except CarrierBusy:
+                        pass  # Keep local reminders available during a shared pause.
                     except AccessDenied:
                         denied = True
                         log.info("Carrier session rejected")

@@ -36,6 +36,7 @@ from app.utils.data_requests import (
     User,
 )
 from app.utils.date_strings import now
+from app.utils.traffic import CarrierBusy
 from config.storage import create_storage
 
 TOKEN = "1234:test"
@@ -143,6 +144,15 @@ class MiniAppTests(MiniAppCase):
         self.api.schedule.side_effect = ApiError("Расписание недоступно.")
         await self.call("trips", 502, params=self.search)
 
+    async def test_upstream_pause_exposes_retry_after(self):
+        self.api.schedule.side_effect = CarrierBusy(81)
+        async with self.http.get(
+            "/api/trips", params=self.search, headers={"Authorization": signed()}
+        ) as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.headers["Retry-After"], "81")
+            self.assertIn("81", (await response.json())["detail"])
+
     async def test_fares_and_durations_are_optional(self):
         for price, duration, expected in [
             (30, 180, (30, 180)),
@@ -186,7 +196,7 @@ class MiniAppTests(MiniAppCase):
     async def test_calendar_boundaries_and_partial_failures(self):
         day = now().date()
 
-        async def schedule(value, *args):
+        async def schedule(value, *args, **kwargs):
             offset = (date.fromisoformat(value) - day).days
             if offset == 3:
                 raise ApiError("Нет связи.")
@@ -222,7 +232,7 @@ class MiniAppTests(MiniAppCase):
     async def test_simultaneous_calendars_share_bounded_requests(self):
         running = peak = 0
 
-        async def schedule(*args):
+        async def schedule(*args, **kwargs):
             nonlocal running, peak
             running += 1
             peak = max(peak, running)
@@ -258,7 +268,7 @@ class MiniAppTests(MiniAppCase):
         await self.call("subscriptions", method="POST", json=self.selection)
         (item,) = await self.call("subscriptions")
         path = "subscriptions/" + item["id"]
-        self.assertEqual(item["interval"], 3)
+        self.assertEqual(item["interval"], 1)
         await self.call(path, 404, auth=signed(43), method="PATCH", json={"places": 3})
         for invalid in [{"places": 0}, {"places": 5}, {"places": True}, {"user_id": 42}, {}]:
             await self.call(path, 422, method="PATCH", json=invalid)

@@ -307,7 +307,7 @@ test('edit and pause a watch, mute a category and persist reminder choices', asy
   await watches()
   await expect(page.getByText('1 из 7')).toBeVisible()
   await expect(page.getByText('0 из 3')).toBeVisible()
-  await expect(page.getByText(/Интервал 3 мин/)).toBeVisible()
+  await expect(page.getByText(/Интервал 1 мин/)).toBeVisible()
   await page.getByLabel('Нужно мест').selectOption('3')
   await expect(page.getByLabel('Нужно мест')).toHaveValue('3')
   await button(page, 'Приостановить').click()

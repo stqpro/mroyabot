@@ -193,7 +193,10 @@ class Dialogs(IsolatedAsyncioTestCase):
     async def test_private_commands_and_failure(self):
         self.assertIsNone(await self.feed("/start", private=False))
         self.assertIn("меню", (await self.feed("/start")).text)
-        self.assertIn("рейсов", (await self.feed("/stats")).text)
+        stats = (await self.feed("/stats")).text
+        self.assertIn("рейсов", stats)
+        self.assertIn("HTTP 429", stats)
+        self.assertIn("Последний цикл", stats)
         self.api.directions.side_effect = ApiError("Нет связи")
         self.assertEqual((await self.feed("/find")).text, "Нет связи")
 

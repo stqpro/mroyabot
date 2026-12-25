@@ -29,7 +29,7 @@ class Availability:
     async def fetch(self, key):
         try:
             async with asyncio.timeout(9), self.limit:
-                schedule = await self.api.schedule(*key)
+                schedule = await self.api.schedule(*key, availability_only=True)
             return self.remember(*key, schedule)
         except (ApiError, TimeoutError):
             return None
