@@ -31,6 +31,8 @@ import {
 } from './api'
 import { useData, Status } from './shared'
 import { Preferences, Subscriptions } from './notifications'
+import { RangeButton } from './range'
+import { ThemePicker, readTheme, PullRefresh } from './appearance'
 import { Account, Trips } from './account'
 import { FindNext } from './planning'
 import { bannerAt, seats, arrival, travelTime, fare } from './dates'
@@ -78,7 +80,9 @@ const params = new URLSearchParams(location.search)
 const ticketLink = params.get('ticket') || ''
 
 function App() {
-  const [dark, setDark] = useState(tg?.colorScheme === 'dark')
+  const [systemDark, setDark] = useState(tg?.colorScheme === 'dark')
+  const [appearance, setAppearance] = useState(readTheme)
+  const dark = appearance === 'auto' ? systemDark : appearance === 'dark'
   const [tab, setTab] = useState<Tab>(ticketLink ? 'Поездки' : 'Поиск')
   const [ticketRef, setTicketRef] = useState(ticketLink)
   const [mode, setMode] = useState<TicketMode>(
@@ -156,6 +160,7 @@ function App() {
     journey && search ? 'trips?' + new URLSearchParams(journey) : null,
     revision,
     true,
+    true,
   )
   // Resolve the link once. Never open a different departure when a trip was replaced.
   useEffect(() => {
@@ -168,6 +173,10 @@ function App() {
     if (!linked || !journey || (!schedule.data && !schedule.error)) return
     setSelected(journey)
     setLaunch(null)
+    if (linked.until) {
+      setFilter({ from: linked.time, to: linked.until, minimum: linked.places })
+      return
+    }
     if (!linked.time || !schedule.data) return
     const trip = schedule.data.trips.find((t) => t.id === linked.trip_id && t.time === linked.time)
     if (trip) setChoice({ kind: 'trip', trip, item: journey, minimum: linked.places })
@@ -187,6 +196,7 @@ function App() {
     (t) =>
       t.time >= filter.from && (!filter.to || t.time <= filter.to) && t.free_places >= filter.minimum,
   )
+  const nearest = filtered?.find((t) => t.free_places > 0)
   const needsDate = !filtered?.some((t) => t.free_places > 0)
   const findNext = journey && directory.data && schedule.data && (
     <FindNext
@@ -203,7 +213,7 @@ function App() {
   useEffect(() => {
     if ((!search && tab !== 'Подписки') || !authorized || choice) return
     const tick = () => {
-      if (!document.hidden) refresh()
+      if (!document.hidden && !document.querySelector('dialog[open]')) refresh()
     }
     const timer = setInterval(tick, 60000)
     document.addEventListener('visibilitychange', tick)
@@ -223,6 +233,7 @@ function App() {
   return (
     <AppRoot appearance={dark ? 'dark' : 'light'} className={'app' + (dark ? ' dark' : '')}>
       <main>
+        {authorized && search && journey && !choice && <PullRefresh refresh={refresh} />}
         <header>
           <div className="brand">
             <i>
@@ -301,6 +312,19 @@ function App() {
                 change={setFilter}
                 refresh={refresh}
               />
+              {schedule.error && schedule.data ? (
+                <div className="stale" role="alert">
+                  <div>
+                    <strong>Данные могут устареть</strong>
+                    <small>{schedule.error}</small>
+                  </div>
+                  <button className="link" onClick={refresh}>
+                    Повторить
+                  </button>
+                </div>
+              ) : (
+                schedule.data && <RangeButton journey={journey} filter={filter} refresh={refresh} />
+              )}
               {needsDate && findNext}
               {!schedule.data ? (
                 <Status rows={4} error={schedule.error} retry={refresh} />
@@ -336,11 +360,14 @@ function App() {
                         s.date === journey.date &&
                         s.departure === journey.departure &&
                         s.destination === journey.destination &&
+                        !s.until &&
                         s.time === trip.time,
                     )
                     return (
                       <button
                         className="row departure"
+                        disabled={!!schedule.error}
+                        data-next={!schedule.error && nearest === trip}
                         key={trip.id}
                         onClick={() => {
                           haptic()
@@ -355,6 +382,9 @@ function App() {
                         }}
                       >
                         <span className="timing">
+                          {!schedule.error && nearest === trip && (
+                            <small className="next-label">Ближайший</small>
+                          )}
                           <strong className="time">{trip.time}</strong>
                           {trip.duration && (
                             <small>
@@ -402,6 +432,7 @@ function App() {
         ) : tab === 'Профиль' ? (
           <section className="panel">
             <Account />
+            <ThemePicker value={appearance} change={setAppearance} />
             <Preferences changed={refresh} />
             {directory.data && <small className="version">МрояБот · {directory.data.version}</small>}
           </section>
@@ -434,7 +465,7 @@ function App() {
               <div className="empty">
                 <Bell />
                 <h2>Подписок пока нет</h2>
-                <p>Выберите рейс, на который не хватает мест, или дату без расписания.</p>
+                <p>Выберите рейс, диапазон времени или дату без расписания.</p>
                 <button className="action" onClick={() => go('Поиск')}>
                   К расписанию
                   <ArrowRight />
@@ -444,8 +475,8 @@ function App() {
               <Subscriptions
                 items={list}
                 remove={(item) => setChoice({ kind: 'remove', item })}
-                visit={({ departure, destination, date }) => {
-                  setFilter(defaults)
+                visit={({ departure, destination, date, time, until, places }) => {
+                  setFilter(until ? { from: time, to: until, minimum: places } : defaults)
                   select({ departure, destination, date })
                   go('Поиск')
                 }}

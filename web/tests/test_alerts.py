@@ -71,11 +71,16 @@ class Alerts(IsolatedAsyncioTestCase):
                 departure TEXT,destination TEXT,day TEXT,time TEXT,places INTEGER,
                 pending INTEGER,attempts INTEGER,retry_at INTEGER)""")
             con.execute(
+                "CREATE UNIQUE INDEX old_watch ON subscription(user_id,departure,destination,day,time)"
+            )
+            con.execute(
                 "INSERT INTO subscription VALUES('one',42,'A','B','2031-02-01','08:20',2,14,2,12)"
             )
         con.close()
         await db.initialize(path)
         await db.initialize(path)
+        with db.database.connection_context():
+            self.assertNotIn("old_watch", [i.name for i in db.database.get_indexes("subscription")])
         (item,) = await db.due(13)
         self.assertEqual(
             (item.id, item.pending, item.attempts, item.paused, item.checked_at),
@@ -145,8 +150,22 @@ class Alerts(IsolatedAsyncioTestCase):
         self.assertFalse(await self.sync([]))
         self.assertFalse(await self.sync(None, self.start - 3600))
 
+    async def test_driver_is_opt_in(self):
+        await db.preferences(42, {"dates": False})
+        await self.sync([self.ticket])
+        self.ticket.driver = {"id": 555}
+        self.assertFalse(await self.sync([self.ticket]))
+        await db.preferences(42, {"driver": True})
+        await db.preferences(42, {"seats": False})
+        self.assertTrue((await db.preferences(42))["driver"])
+        self.ticket.driver = {"id": 556}
+        (event,) = await self.sync([self.ticket])
+        self.assertEqual(event.kind, "driver")
+
     async def test_changes_respect_settings_and_clear_on_logout(self):
         await self.sync([self.ticket])
+        self.assertFalse((await db.preferences(42))["driver"])
+        await db.preferences(42, {"driver": True})
         self.ticket.driver = {"id": 456}
         self.ticket.car = {"mark": "Ford"}
         self.ticket.date = (now().date() + timedelta(days=3)).isoformat()

@@ -11,9 +11,19 @@ from aiogram import Bot
 from aiogram.types import Update
 
 import bot
+from app.messages.formatter import notification
 from app.utils import dbworker as db
 from app.utils.actions import Actions
-from app.utils.data_requests import ApiError, Schedule, Station, Ticket, Trip, UncertainResult, User
+from app.utils.data_requests import (
+    ApiError,
+    RangeJourney,
+    Schedule,
+    Station,
+    Ticket,
+    Trip,
+    UncertainResult,
+    User,
+)
 from app.utils.date_strings import parse_date_string
 from config.storage import create_storage
 
@@ -156,6 +166,28 @@ class Dialogs(IsolatedAsyncioTestCase):
         await self.feed(callback=self.button("Да, удалить"))
         self.assertEqual(await db.stats(), (0, 0))
 
+    async def test_resume_range_from_notification(self):
+        journey = RangeJourney(
+            departure="А",
+            destination="Б",
+            date=parse_date_string("завтра"),
+            time="08:30",
+            until="12:00",
+            available=["08:30"],
+            places=2,
+        )
+        ref = await self.actions.save(42, journey)
+        _, markup = notification(journey, ref, None)
+        resume = markup.inline_keyboard[0][0].callback_data
+        self.uid = 77
+        self.assertIn("устарела", (await self.feed(callback=resume)).text)
+        self.uid = 42
+        self.assertIn("включено", (await self.feed(callback=resume)).text)
+        self.assertIn("08:30–12:00", (await self.feed("/following")).text)
+        self.assertIn("на диапазон — 1", (await self.feed("/stats")).text)
+        (item,) = await db.subscriptions(42)
+        self.assertEqual(item.journey(), journey)
+
     async def test_date_and_stale_buttons(self):
         self.api.schedule.return_value = Schedule(trips=[])
         for text in ("/find", "А – Б", "завтра"):
@@ -179,8 +211,14 @@ class Dialogs(IsolatedAsyncioTestCase):
         await self.feed(callback=self.button("Отменить"))
         await self.feed(callback=self.button("Да, отменить"))
         self.api.cancel.assert_awaited_once_with("dummy", "booking", 101)
+        t.closed = 1
+        t.driver = {"phone": "375290000000", "name": "Тест"}
         await self.feed("Архив поездок")
         self.assertIn("03.01.2030", (await self.feed("январь 2030 (1)")).text)
+
+        self.assertNotIn("375290000000", self.sent[-1].text)
+        phone = self.button("Показать номер")
+        self.assertEqual((await self.feed(callback=phone)).text, "+375290000000")
 
     async def test_version_in_menu_and_during_search(self):
         self.assertIn("version", [cmd.command for cmd in bot.COMMANDS])
@@ -194,7 +232,10 @@ class Dialogs(IsolatedAsyncioTestCase):
         self.assertIsNone(await self.feed("/start", private=False))
         self.assertIn("меню", (await self.feed("/start")).text)
         stats = (await self.feed("/stats")).text
-        self.assertIn("рейсов", stats)
+        self.assertIn("Подписок на места", stats)
+        self.assertIn("Подписок на открытие продаж", stats)
+        self.assertIn("24 часа", stats)
+        self.assertIn("7 дней", stats)
         self.assertIn("HTTP 429", stats)
         self.assertIn("Последний цикл", stats)
         self.api.directions.side_effect = ApiError("Нет связи")

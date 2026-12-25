@@ -97,6 +97,31 @@ class Traffic(IsolatedAsyncioTestCase):
             }
         )
 
+    async def test_hourly_metrics_expire_and_do_not_mix_windows(self):
+        await self.redis.hset(self.guard.hour(25), mapping={"requests": 4, "ms": 2000, "le:500": 4})
+        await self.guard.cache_lookup(False)
+        await self.guard.cache_lookup(True)
+        await self.guard.report("ok", started=time.monotonic() - 0.17)
+        summary = await self.peer.summary()
+        self.assertIn("24 часа · запросов 1", summary)
+        self.assertIn("7 дней · запросов 5", summary)
+        self.assertIn("p95 ≤ 500 мс", summary)
+        self.assertIn("1/2 (50%)", summary)
+        self.assertLessEqual(await self.redis.ttl(self.guard.hour()), 7 * 86400)
+
+    async def test_long_pause_warns_admin_once_and_resets(self):
+        bot = AsyncMock()
+        await self.guard.report("limited", 900)
+        await self.guard.warn_admin(bot, 42)
+        bot.send_message.assert_not_called()
+        await self.redis.set(self.guard.outage, int(time.time()) - 610)
+        await self.guard.warn_admin(bot, 42)
+        await self.peer.warn_admin(bot, 42)
+        bot.send_message.assert_awaited_once()
+        await self.redis.delete(self.guard.pause)
+        await self.guard.report("ok")
+        self.assertFalse(await self.redis.exists(self.guard.outage))
+
     async def test_shared_rate_across_clients(self):
         await asyncio.gather(self.bot.directions(), self.web.directions(), self.bot.directions())
         self.assertEqual(len(self.calls), 3)
@@ -174,6 +199,24 @@ class Traffic(IsolatedAsyncioTestCase):
         await self.web.schedule(*self.route, availability_only=True)
         self.assertEqual(len(self.calls), 3)
 
+    async def test_small_scan_does_not_span_the_entire_spread(self):
+        starts = []
+
+        async def schedule(*args, **kwargs):
+            starts.append(time.monotonic())
+            return Schedule(trips=[])
+
+        api = AsyncMock()
+        api.schedule.side_effect = schedule
+        with patch("app.notifications.db") as db:
+            db.clear_expired = AsyncMock()
+            db.routes = AsyncMock(return_value=[("2032-01-01", str(i), "B") for i in range(3)])
+            db.enqueue = AsyncMock()
+            async with asyncio.timeout(5):
+                await scan(api, include_dates=True, spread=45)
+        self.assertEqual(len(starts), 3)
+        self.assertGreaterEqual(starts[-1] - starts[0], 0.9)
+
     async def test_scan_spreads_requests_and_tracks_skips(self):
         groups = [("2032-01-01", str(i), "B") for i in range(4)]
         calls = []
@@ -199,7 +242,7 @@ class Traffic(IsolatedAsyncioTestCase):
         self.assertIn("Отложено проверок групп — 3", report)
 
     async def test_redis_failure_after_429_still_blocks_local_requests(self):
-        with patch.object(self.redis, "eval", side_effect=RedisConnectionError()):
+        with patch.object(self.redis, "pipeline", side_effect=RedisConnectionError()):
             await self.guard.report("limited", 120)
         with self.assertRaises(CarrierBusy):
             await self.bot.directions()

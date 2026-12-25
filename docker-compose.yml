@@ -12,6 +12,12 @@ services:
     networks: [backend]
   web:
     image: ${MROYABOT_IMAGE:-ghcr.io/stqpro/mroyabot-private:${MROYABOT_TAG:-latest}}
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     stop_grace_period: 40s
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN}

@@ -10,7 +10,7 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.types import BotCommand, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from app import __version__
+from app import __version__, health
 from app.handlers import cabinet, common, trip_search
 from app.notifications import PollSchedule, deliver, scan
 from app.ticket_alerts import monitor
@@ -114,6 +114,16 @@ def scheduler_for(bot, api, actions, storage, config):
             api, include_dates=dates, include_seats=seats, guard=api.guard, missed=missed, spread=45
         )
 
+    scheduler.add_job(
+        api.guard.warn_admin,
+        "interval",
+        args=(bot, config.admin_id),
+        minutes=1,
+        next_run_time=start,
+    )
+    scheduler.add_job(
+        health.pulse, "interval", args=(storage.redis,), seconds=20, next_run_time=start
+    )
     scheduler.add_job(check_routes, "interval", minutes=1, next_run_time=start)
     scheduler.add_job(
         monitor, "interval", args=(api, storage, bot.id), minutes=1, next_run_time=start
@@ -130,6 +140,7 @@ def scheduler_for(bot, api, actions, storage, config):
 
 async def main():
     logging.getLogger(__name__).info("Запуск MROYABOT %s", __version__)
+    health.HEARTBEAT.unlink(missing_ok=True)
     config = load_config()
     await db.initialize(config.database_path)
     storage = create_storage(config.redis_url)
@@ -156,6 +167,7 @@ async def main():
                 )
             finally:
                 scheduler.shutdown(wait=False)
+                health.HEARTBEAT.unlink(missing_ok=True)
                 await asyncio.sleep(0)
     finally:
         await storage.close()

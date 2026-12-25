@@ -28,6 +28,7 @@ from app.utils.config_reader import ConfigurationError, load_config
 from app.utils.data_requests import (
     ApiError,
     Journey,
+    RangeJourney,
     Schedule,
     Station,
     Ticket,
@@ -65,6 +66,8 @@ class MiniAppCase(IsolatedAsyncioTestCase):
         static = root / "dist"
         static.mkdir()
         (static / "index.html").write_text("miniapp")
+        (static / "assets").mkdir()
+        (static / "assets" / "app.js").write_text("test")
         self.bot = AsyncMock(token=TOKEN)
         self.actions = AsyncMock(prefix="test")
         self.actions.save.return_value = "choice"
@@ -286,6 +289,39 @@ class MiniAppTests(MiniAppCase):
         await self.call(path, method="PATCH", json={"paused": False})
         self.assertFalse((await self.call("subscriptions"))[0]["paused"])
 
+    async def test_range_validation_owner_edit_and_conflicts(self):
+        payload = {**self.search, "time": "10:00", "until": "12:30", "places": 2}
+        for invalid in [
+            {"time": "13:00"},
+            {"until": "24:00"},
+            {"places": 5},
+            {"places": True},
+            {"trip_id": 1},
+        ]:
+            await self.call("subscriptions/range", 422, method="POST", json=payload | invalid)
+        for end in ("12:30", "12:30", "13:00"):
+            await self.call("subscriptions/range", method="POST", json=payload | {"until": end})
+        rows = await self.call("subscriptions")
+        self.assertEqual(len(rows), 2)
+        item = next(i for i in rows if i["until"] == "12:30")
+        url = "subscriptions/" + item["id"]
+        update = {"time": "11:10", "until": "13:00", "places": 4}
+        await self.call(url, 404, method="PATCH", json=update, auth=signed(43))
+        await self.call(url, 422, method="PATCH", json={"until": "14:00"})
+        await self.call(url, 409, method="PATCH", json=update | {"time": "10:00"})
+        await self.call(url, method="PATCH", json=update)
+        updated = next(i for i in await self.call("subscriptions") if i["id"] == item["id"])
+        self.assertEqual({k: updated[k] for k in update}, update)
+
+    async def test_health_is_independent_of_dependencies(self):
+        self.storage.redis.ping = AsyncMock(side_effect=TimeoutError("secret"))
+        async with self.http.get("/health") as response:
+            self.assertEqual(response.status, 200)
+        async with self.http.get("/ready") as response:
+            self.assertEqual(response.status, 503)
+            self.assertNotIn("secret", await response.text())
+        self.api.directions.assert_not_awaited()
+
     async def test_follow_date(self):
         await self.call("subscriptions", 409, method="POST", json=self.search)
         self.api.schedule.return_value = Schedule(trips=[])
@@ -414,6 +450,33 @@ class AccountTests(MiniAppCase):
         self.assertEqual(self.api.check_code.await_count, 5)
         self.assertEqual(await self.storage.get_data(self.key), {})
 
+    async def test_ready_with_storage(self):
+        async with self.http.get("/ready") as response:
+            self.assertEqual(response.status, 200)
+
+    async def test_archive_phone_requires_separate_owner_request(self):
+        await self.login()
+        self.api.tickets.return_value = [
+            Ticket(
+                id=99,
+                city_1="Минск",
+                city_2="Слоним",
+                date=self.day,
+                time="08:30",
+                status=3,
+                closed=1,
+                driver={"phone": "375290000000", "name": "Тест"},
+            )
+        ]
+        (row,) = await self.call("tickets?mode=archive")
+        self.assertTrue(row["has_phone"])
+        self.assertNotIn("375290000000", str(row))
+        path = "tickets/archive/99/phone"
+        await self.call(path, 403, auth=signed(43))
+        self.assertEqual((await self.call(path))["phone"], "+375290000000")
+        self.api.tickets.return_value = []
+        await self.call(path, 404)
+
     async def test_tickets_and_cancel(self):
         await self.login()
         self.api.tickets.return_value = [
@@ -529,6 +592,10 @@ class AccountTests(MiniAppCase):
         await self.call(path, 410, auth=signed(43))
         await self.call("notifications/bad", 410)
         self.assertEqual(await self.call(path), self.selection)
+        window = RangeJourney(**self.search, time="08:30", until="13:00", places=2)
+        link = "notifications/" + await self.actions.save(42, window)
+        await self.call(link, 410, auth=signed(43))
+        self.assertEqual((await self.call(link))["until"], "13:00")
         expired = Journey(**{**self.selection, "date": "2020-01-01"})
         await self.call("notifications/" + await self.actions.save(42, expired), 410)
         self.api.create.assert_not_awaited()

@@ -104,10 +104,15 @@ async def unfollow(query: CallbackQuery, callback_data: Remove):
 
 
 async def stats(message: Message, actions):
+    await db.clear_expired()
     users, total = await db.stats()
+    ranges, dates, queued = await db.subscription_details()
     summary = await CarrierGuard(actions.redis).summary()
     await message.answer(
-        f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}" + summary
+        f"Пользователей с подписками — {users}"
+        f"\nПодписок на места — {total}, из них на диапазон — {ranges}"
+        f"\nПодписок на открытие продаж — {dates}"
+        f"\nУведомлений по подпискам в очереди — {queued}" + summary
     )
 
 

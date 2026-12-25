@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from ..messages.formatter import button, inline, keyboard, route, trip_buttons, trip_card
 from ..utils import dbworker as db
 from ..utils.actions import Actions, Choice
-from ..utils.data_requests import ApiError, Journey, Prosta, UncertainResult
+from ..utils.data_requests import ApiError, Journey, Prosta, RangeJourney, UncertainResult
 from ..utils.date_strings import expired, generate_date_strings, parse_date_string
 from .common import authorized, reset
 
@@ -138,6 +138,12 @@ async def choose(
     )
     uid = query.from_user.id
     journey = await actions.load(uid, choice.ref)
+    if isinstance(journey, RangeJourney):
+        if choice.action != "follow" or expired(journey.date, journey.until):
+            raise ApiError("Диапазон недоступен. Повтори поиск /find.")
+        await db.clear_expired()
+        await query.message.answer(await db.follow(uid, journey))
+        return
     if expired(journey.date, journey.time) or (choice.action == "date") != (not journey.time):
         raise ApiError("Выбор устарел. Повтори поиск /find.")
     if choice.action == "date":

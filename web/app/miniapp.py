@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ConfigDict, Field, StrictBool
 
-from app import __version__
+from app import __version__, health
 from app.availability import Availability
 from app.messages.formatter import trip_buttons, trip_card
 from app.utils import dbworker as db
@@ -30,8 +30,10 @@ from app.utils.config_reader import ConfigurationError, Intervals, load_config
 from app.utils.data_requests import (
     AccessDenied,
     ApiError,
+    Day,
     Journey,
     Prosta,
+    RangeJourney,
     Time,
     UncertainResult,
 )
@@ -49,7 +51,18 @@ class RouteChange(Form):
     favorite: bool | None = None
 
 
+class WatchRange(Form):
+    departure: str
+    destination: str
+    date: Day
+    time: Time
+    until: Time
+    places: int = Field(ge=1, le=4)
+
+
 class EditSubscription(Form):
+    time: Time | None = None
+    until: Time | None = None
     places: int | None = Field(default=None, ge=1, le=4)
     paused: bool | None = None
 
@@ -104,6 +117,29 @@ def create_app(
         if not request.url.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    readiness_lock = asyncio.Lock()
+    ready_until = 0.0
+    is_ready = False
+
+    @app.get("/health")
+    async def healthcheck():
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def readiness():
+        nonlocal is_ready, ready_until
+        async with readiness_lock:
+            if time.monotonic() >= ready_until:
+                is_ready = (
+                    (dist / "index.html").is_file()
+                    and any((dist / "assets").glob("*.js"))
+                    and await health.ready(storage.redis)
+                )
+                ready_until = time.monotonic() + 2
+        if not is_ready:
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready"}
 
     @app.exception_handler(ApiError)
     async def upstream_error(request, exc):
@@ -188,7 +224,9 @@ def create_app(
             journey = await actions.load(uid, ref)
         except ApiError:
             raise stale from None
-        if expired(journey.date, journey.time):
+        if expired(
+            journey.date, journey.until if isinstance(journey, RangeJourney) else journey.time
+        ):
             raise stale
         return journey
 
@@ -248,11 +286,32 @@ def create_app(
             raise HTTPException(422, "Проверьте настройки уведомлений.")
         return await db.preferences(uid, body)
 
+    @app.post("/api/subscriptions/range")
+    async def follow_range(uid: UserID, body: WatchRange):
+        if body.time > body.until or expired(body.date, body.until):
+            raise HTTPException(422, "Проверьте время начала и окончания.")
+        result = await schedule(body.departure, body.destination, body.date)
+        journey = RangeJourney(**body.model_dump())
+        journey.available = journey.departures(result.trips)
+        await db.clear_expired()
+        message = await db.follow(uid, journey)
+        if message == db.FOLLOW_LIMIT:
+            raise HTTPException(409, message)
+        return {"message": message}
+
     @app.patch("/api/subscriptions/{key}")
     async def change_subscription(uid: UserID, key: str, body: EditSubscription):
-        if body.places is None and body.paused is None:
+        if (body.time is None) != (body.until is None) or (body.time and body.time > body.until):
+            raise HTTPException(422, "Укажите корректные границы диапазона.")
+        if body.places is None and body.paused is None and body.time is None:
             raise HTTPException(422, "Укажите число мест или состояние подписки.")
-        if not await db.edit_subscription(uid, key, body.places, body.paused):
+        try:
+            edited = await db.edit_subscription(
+                uid, key, body.places, body.paused, body.time, body.until
+            )
+        except ApiError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not edited:
             raise HTTPException(404, "Подписка недоступна для изменения.")
         return {"message": "Подписка обновлена."}
 
@@ -267,6 +326,7 @@ def create_app(
                 "destination": item.destination,
                 "date": item.day,
                 "time": item.time,
+                "until": item.until,
                 "places": item.places,
                 "paused": item.paused,
                 "muted": not prefs["seats" if item.time else "dates"],

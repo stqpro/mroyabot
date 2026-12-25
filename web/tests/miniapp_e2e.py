@@ -87,7 +87,7 @@ class Carrier(Prosta):
             ticket = next(
                 t for t in self.items[params["personal_token"]] if t["id"] == params["ticket_id"]
             )
-            ticket.update(status=0, closed=1)
+            ticket.update(status=0, closed=1, driver={"name": "Тест", "phone": "375290000000"})
             return {}
         raise AssertionError(path)
 
