@@ -60,6 +60,19 @@ jobs:
           docker compose -f docker-compose.yml config --format json | jq -e '
             .services.web | .image == "ghcr.io/stqpro/mroyabot-private:latest"
             and .build == null and .environment.APP_VERSION == null'
+          WEBAPP_URL=https://bot.example.com docker compose -f docker-compose.yml -f compose.miniapp.yml config --format json | jq -e '
+            .services as $s | $s.web.image == $s.miniapp.image
+            and $s.miniapp.ports[0].host_ip == "127.0.0.1"
+            and $s.miniapp.volumes == $s.web.volumes'
+          WEBAPP_URL=https://bot.example.com CLOUDFLARE_TUNNEL_TOKEN=test-only \
+            docker compose -f docker-compose.yml -f compose.miniapp.yml -f compose.cloudflared.yml config --format json | jq -e '
+              .services as $s | ($s.miniapp.ports | length) == 0
+              and ($s.cloudflared.networks | keys) == ["tunnel"]
+              and ($s.miniapp.networks | has("tunnel") and has("backend"))
+              and $s.cloudflared.depends_on.miniapp.condition == "service_healthy"
+              and $s.cloudflared.secrets[0].source == "tunnel_token"
+              and .secrets.tunnel_token.environment == "CLOUDFLARE_TUNNEL_TOKEN"
+              and (tostring | contains("test-only") | not)'
           docker compose config --quiet
       - run: docker compose build web tests
       - run: docker compose run --rm tests
@@ -69,6 +82,8 @@ jobs:
           import asyncio
           import sys
           import bot
+          from app.miniapp import DIST
+          assert (DIST / "index.html").is_file() and list((DIST / "assets").glob("*.js"))
           assert bot.__version__ == sys.argv[1]
           asyncio.run(bot.db.initialize(bot.load_config().database_path))
           assert asyncio.run(bot.db.stats()) == (0, 0)
