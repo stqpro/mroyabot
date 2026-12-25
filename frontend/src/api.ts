@@ -38,6 +38,9 @@ export type Subscription = Journey & {
   places: number
 }
 
+type WebAppEvent = 'themeChanged' | 'fullscreenChanged' | 'fullscreenFailed'
+type WebAppListener = (event?: { error?: string }) => void
+
 interface WebApp {
   initData: string
   initDataUnsafe?: { start_param?: string }
@@ -58,9 +61,13 @@ interface WebApp {
   openTelegramLink?(url: string): void
   ready(): void
   expand(): void
+  isFullscreen?: boolean
+  requestFullscreen?(): void
+  exitFullscreen?(): void
+  setHeaderColor?(color: string): void
   close(): void
-  onEvent(event: 'themeChanged', fn: () => void): void
-  offEvent(event: 'themeChanged', fn: () => void): void
+  onEvent(event: WebAppEvent, fn: WebAppListener): void
+  offEvent(event: WebAppEvent, fn: WebAppListener): void
 }
 declare global {
   interface Window {

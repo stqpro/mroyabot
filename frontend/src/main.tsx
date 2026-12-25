@@ -32,6 +32,7 @@ import {
 import { useData, Status } from './shared'
 import { Preferences, Subscriptions } from './notifications'
 import { RangeButton } from './range'
+import { FullscreenButton, useTelegramScreen } from './fullscreen'
 import { ThemePicker, readTheme, PullRefresh } from './appearance'
 import { Account, Trips } from './account'
 import { FindNext } from './planning'
@@ -83,6 +84,7 @@ function App() {
   const [systemDark, setDark] = useState(tg?.colorScheme === 'dark')
   const [appearance, setAppearance] = useState(readTheme)
   const dark = appearance === 'auto' ? systemDark : appearance === 'dark'
+  const screen = useTelegramScreen(dark)
   const [tab, setTab] = useState<Tab>(ticketLink ? 'Поездки' : 'Поиск')
   const [ticketRef, setTicketRef] = useState(ticketLink)
   const [mode, setMode] = useState<TicketMode>(
@@ -223,8 +225,6 @@ function App() {
     }
   }, [search, tab, authorized, choice])
   useEffect(() => {
-    tg?.ready()
-    tg?.expand()
     const theme = () => setDark(tg?.colorScheme === 'dark')
     tg?.onEvent('themeChanged', theme)
     return () => tg?.offEvent('themeChanged', theme)
@@ -241,6 +241,7 @@ function App() {
             </i>
             МрояБот
           </div>
+          <FullscreenButton {...screen} />
           {authorized && (
             <nav aria-label="Разделы">
               {tabs.map(([name, Icon]) => (
