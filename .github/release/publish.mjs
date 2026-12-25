@@ -1,8 +1,7 @@
-import { analyzeCommits } from "@semantic-release/commit-analyzer";
 import semanticRelease, { getLogger, resolveConfig } from "@semantic-release/core";
 import { publish, verifyConditions } from "@semantic-release/github";
 import { generateNotes } from "@semantic-release/release-notes-generator";
-import { firstVersion, git, rules } from "./version.mjs";
+import { analyzeCommits, firstVersion, git, rules } from "./version.mjs";
 
 // Compose only the GitHub release hooks. No npm publishing or comments on issues/PRs.
 export async function release(cwd, expected, github = { verifyConditions, publish }) {
