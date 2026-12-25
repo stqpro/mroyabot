@@ -13,3 +13,9 @@ web/config/*
 **/*.ini
 **/.env*
 **/*.log
+!frontend/
+frontend/*
+!frontend/package*.json
+!frontend/tsconfig.json
+!frontend/index.html
+!frontend/src/

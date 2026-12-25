@@ -4,7 +4,7 @@ from html import escape
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, ErrorEvent, Message
+from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardButton, Message, WebAppInfo
 
 from .. import __version__
 from ..messages.formatter import button, inline, keyboard, route
@@ -28,7 +28,7 @@ async def authorized(state):
     return token
 
 
-async def start(message: Message, state: FSMContext):
+async def start(message: Message, state: FSMContext, webapp_url: str | None = None):
     await reset(state)
     await message.answer(
         "Выбери нужный пункт меню.",
@@ -36,6 +36,18 @@ async def start(message: Message, state: FSMContext):
             "Поиск рейсов", "Отслеживание", "Личный кабинет", "Информация о боте"
         ),
     )
+
+    if webapp_url:
+        await message.answer(
+            "Расписание и подписки в мини-приложении",
+            reply_markup=inline(
+                [
+                    InlineKeyboardButton(
+                        text="Открыть приложение", web_app=WebAppInfo(url=webapp_url)
+                    )
+                ]
+            ),
+        )
 
 
 async def version(message: Message):

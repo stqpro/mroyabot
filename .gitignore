@@ -16,3 +16,4 @@ __pycache__/
 log.txt
 
 node_modules/
+/frontend/dist/

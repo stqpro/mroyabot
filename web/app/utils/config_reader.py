@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from aiogram.utils.token import TokenValidationError, validate_token
 
@@ -15,6 +16,7 @@ class Config:
     redis_url: str = field(repr=False)
     database_path: str
     proxy_token: bool
+    webapp_url: str | None = None
 
 
 def load_config() -> Config:
@@ -30,10 +32,32 @@ def load_config() -> Config:
             raise ConfigurationError("Проверьте TELEGRAM_BOT_TOKEN.") from None
     if not admin.isdecimal() or int(admin) < 1:
         raise ConfigurationError("Задайте числовой TELEGRAM_ADMIN_ID.")
+    webapp_url = os.environ.get("WEBAPP_URL", "").strip() or None
+    if webapp_url:
+        if proxy_token:
+            raise ConfigurationError("Для WebApp нужен настоящий токен Telegram.")
+        try:
+            url = urlsplit(webapp_url)
+            if (
+                url.scheme != "https"
+                or not url.hostname
+                or url.username is not None
+                or url.path not in ("", "/")
+                or url.query
+                or url.fragment
+                or any(c.isspace() for c in webapp_url)
+                or url.port == 0
+            ):
+                raise ValueError
+        except ValueError:
+            raise ConfigurationError(
+                "Задайте WEBAPP_URL в формате https://bot.example.com."
+            ) from None
     return Config(
         token,
         int(admin),
         os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
         os.environ.get("DATABASE_PATH", "data/bot.db"),
         proxy_token,
+        webapp_url,
     )

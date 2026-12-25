@@ -6,7 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
-from ..messages.formatter import button, car_info, inline, keyboard, route, trip_buttons
+from ..messages.formatter import button, inline, keyboard, route, trip_buttons, trip_card
 from ..utils import dbworker as db
 from ..utils.actions import Actions, Choice
 from ..utils.data_requests import ApiError, Journey, Prosta, UncertainResult
@@ -68,9 +68,8 @@ async def date_chosen(message: Message, state: FSMContext, api: Prosta, actions:
         )
         return
     times = {}
-    for trip in schedule.trips:
-        if not expired(day, trip.time):
-            times[trip.time] = times.get(trip.time, 0) + trip.free_places
+    for trip in schedule.upcoming():
+        times[trip.time] = times.get(trip.time, 0) + trip.free_places
     if not times:
         await message.answer("Все рейсы уже отправились. Выбери другую дату.")
         return
@@ -101,7 +100,7 @@ async def time_chosen(message: Message, state: FSMContext, api: Prosta, actions:
         j = Journey(departure=a, destination=b, date=day, time=time, trip_id=t.id)
         ref = await actions.save(message.chat.id, j)
         await message.answer(
-            f"{route(j)}\nСвободных мест — {t.free_places}\n{car_info(t.car)}",
+            trip_card(j, t),
             reply_markup=trip_buttons(ref, t.free_places),
         )
 

@@ -10,6 +10,8 @@ from peewee import BigIntegerField, IntegerField, Model, SqliteDatabase, TextFie
 from .data_requests import Journey, Trip
 from .date_strings import now
 
+FOLLOW_LIMIT = "Можно отслеживать до семи рейсов и трёх дат."
+
 database = SqliteDatabase(None, pragmas={"journal_mode": "wal", "busy_timeout": 5000})
 
 
@@ -84,7 +86,7 @@ def follow(user_id: int, journey: Journey) -> str:
         kind = (Subscription.time != "") if journey.time else (Subscription.time == "")
         count = Subscription.select().where(Subscription.user_id == user_id, kind).count()
         if count >= (7 if journey.time else 3):
-            return "Можно отслеживать до семи рейсов и трёх дат."
+            return FOLLOW_LIMIT
         Subscription.create(**fields, places=journey.places)
     return "Отслеживание включено."
 

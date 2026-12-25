@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 import aiohttp
 from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError
 
+from .date_strings import expired, now
+
 BASE_URL = "https://prosta.by"
 Name = Annotated[str, Field(min_length=1)]
 Day = Annotated[
@@ -47,6 +49,13 @@ class Trip(BaseModel):
 class Schedule(BaseModel):
     trips: list[Trip]
     stations_1: list[Station] = Field(default_factory=list)
+
+    def upcoming(self):
+        current = now()
+        return sorted(
+            (trip for trip in self.trips if not expired(trip.date, trip.time, current)),
+            key=lambda trip: trip.time,
+        )
 
 
 class User(BaseModel):

@@ -68,12 +68,13 @@ async def create_bot(config: Config):
     return Bot(token, session=session, default=DefaultBotProperties(parse_mode="HTML"))
 
 
-def dispatcher(admin_id, storage, api, actions):
+def dispatcher(admin_id, storage, api, actions, webapp_url=None):
     dp = Dispatcher(
         storage=storage,
         events_isolation=storage.create_isolation(lock_kwargs={"timeout": 120}),
         api=api,
         actions=actions,
+        webapp_url=webapp_url,
     )
     router = Router()
     router.message.filter(F.chat.type == "private")
@@ -130,7 +131,7 @@ async def main():
         ):
             api = Prosta(http)
             actions = Actions(storage.redis, bot.id)
-            dp = dispatcher(config.admin_id, storage, api, actions)
+            dp = dispatcher(config.admin_id, storage, api, actions, config.webapp_url)
             await bot.set_my_commands(COMMANDS)
             scheduler = scheduler_for(bot, api, actions)
             scheduler.start()

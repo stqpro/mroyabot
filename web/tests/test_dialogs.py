@@ -92,6 +92,16 @@ class Dialogs(IsolatedAsyncioTestCase):
             b.callback_data for row in markup.inline_keyboard for b in row if b.text == label
         )
 
+    async def test_optional_miniapp_button(self):
+        await self.feed("/start")
+        self.assertEqual(len(self.sent), 1)
+        self.dp["webapp_url"] = "https://bot.example.com"
+        answer = await self.feed("/start")
+        self.assertEqual(len(self.sent), 2)
+        button = answer.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(button.web_app.url, "https://bot.example.com")
+        self.assertIsNone(await self.feed("/start", private=False))
+
     async def search(self):
         for text in ("/find", "А – Б", "завтра", "08:30"):
             await self.feed(text)

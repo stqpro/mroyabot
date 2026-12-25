@@ -9,7 +9,7 @@ from aiogram.types import (
 )
 
 from ..utils.actions import Choice
-from ..utils.data_requests import Journey, Ticket
+from ..utils.data_requests import Journey, Ticket, Trip
 
 
 def keyboard(*labels: str, width=2):
@@ -41,6 +41,10 @@ def car_info(car):
     return "Автомобиль — " + " ".join(
         escape(str(car[k])) for k in ("color", "mark", "model", "number") if car.get(k)
     )
+
+
+def trip_card(journey: Journey, trip: Trip):
+    return f"{route(journey)}\nСвободных мест — {trip.free_places}\n{car_info(trip.car)}"
 
 
 def ticket_text(t: Ticket):

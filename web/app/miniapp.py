@@ -1,0 +1,218 @@
+"""Telegram Mini App. The HTTP process never polls Telegram or runs notification jobs."""
+
+import asyncio
+import logging
+import time
+from datetime import date as Date
+from datetime import timedelta
+from pathlib import Path
+from typing import Annotated
+
+import aiohttp
+import uvicorn
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import ConfigDict
+
+from app import __version__
+from app.messages.formatter import trip_buttons, trip_card
+from app.utils import dbworker as db
+from app.utils.actions import Actions
+from app.utils.config_reader import ConfigurationError, load_config
+from app.utils.data_requests import ApiError, Journey, Prosta
+from app.utils.date_strings import now
+from config.storage import create_storage
+
+DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+class Selection(Journey):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+def telegram_user(token: str, authorization: str) -> int:
+    scheme, _, data = authorization.partition(" ")
+    if scheme == "tma" and len(data) <= 8192:
+        try:
+            init = safe_parse_webapp_init_data(token, data)
+        except (ValueError, TypeError, RecursionError):
+            pass
+        else:
+            age = time.time() - init.auth_date.timestamp()
+            if init.user and init.user.id > 0 and not init.user.is_bot and -30 <= age <= 3600:
+                return init.user.id
+    raise HTTPException(401, "Откройте приложение заново через меню бота.")
+
+
+def create_app(bot: Bot, api: Prosta, actions: Actions, dist: Path = DIST):
+    app = FastAPI(openapi_url=None)
+    routes = {}
+    refresh_at = 0
+
+    async def user(authorization: Annotated[str, Header()] = "") -> int:
+        return telegram_user(bot.token, authorization)
+
+    UserID = Annotated[int, Depends(user)]
+
+    @app.middleware("http")
+    async def headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' https://telegram.org; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "base-uri 'none'; form-action 'none'; object-src 'none'"
+        )
+        if not request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(ApiError)
+    async def upstream_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        return JSONResponse({"detail": "Проверьте параметры поездки."}, status_code=422)
+
+    async def directions():
+        nonlocal routes, refresh_at
+        if time.monotonic() >= refresh_at:
+            routes = await api.directions()
+            refresh_at = time.monotonic() + 300
+        return list(routes.values())
+
+    async def schedule(departure: str, destination: str, date: Date):
+        if not 0 <= (date - now().date()).days <= 30:
+            raise HTTPException(422, "Выберите дату в пределах ближайших 30 дней.")
+        if (departure, destination) not in await directions():
+            raise HTTPException(422, "Выберите маршрут из списка.")
+        return await api.schedule(date.isoformat(), departure, destination)
+
+    @app.get("/api/routes")
+    async def get_routes(uid: UserID):
+        today = now().date()
+        return {
+            "routes": await directions(),
+            "today": today,
+            "last_day": today + timedelta(days=30),
+            "version": __version__,
+        }
+
+    @app.get("/api/trips")
+    async def trips(uid: UserID, departure: str, destination: str, date: Date):
+        result = await schedule(departure, destination, date)
+        return {
+            "trips": [
+                {
+                    "id": t.id,
+                    "time": t.time,
+                    "free_places": t.free_places,
+                    "vehicle": " ".join(
+                        str(t.car[k]) for k in ("mark", "model") if t.car and t.car.get(k)
+                    ),
+                }
+                for t in result.upcoming()
+            ],
+            "can_follow_date": not result.trips and date > now().date(),
+        }
+
+    @app.get("/api/subscriptions")
+    async def subscriptions(uid: UserID):
+        await db.clear_expired()
+        return [
+            {
+                "id": item.id,
+                "departure": item.departure,
+                "destination": item.destination,
+                "date": item.day,
+                "time": item.time,
+                "places": item.places,
+            }
+            for item in await db.subscriptions(uid)
+        ]
+
+    async def current_trip(journey: Selection):
+        day = Date.fromisoformat(journey.date)
+        result = await schedule(journey.departure, journey.destination, day)
+        if not journey.time and journey.trip_id is None and not result.trips and day > now().date():
+            return None
+        for trip in result.upcoming():
+            if journey.matches(trip):
+                return trip
+        raise HTTPException(409, "Расписание изменилось. Обновите поиск.")
+
+    @app.post("/api/subscriptions")
+    async def follow(uid: UserID, journey: Selection):
+        trip = await current_trip(journey)
+        if trip and trip.free_places >= journey.places:
+            raise HTTPException(409, "Места уже доступны. Обновите поиск.")
+        if not trip:
+            journey.places = 1
+        await db.clear_expired()
+        message = await db.follow(uid, journey)
+        if message == db.FOLLOW_LIMIT:
+            raise HTTPException(409, message)
+        return {"message": message}
+
+    @app.delete("/api/subscriptions/{key}")
+    async def remove(uid: UserID, key: str, is_date: bool):
+        if not await db.remove(uid, key, is_date):
+            raise HTTPException(404, "Подписка уже недоступна.")
+        return {"message": "Подписка удалена."}
+
+    @app.post("/api/chat")
+    async def send_trip(uid: UserID, journey: Selection):
+        trip = await current_trip(journey)
+        if not trip or trip.free_places < journey.places:
+            raise HTTPException(409, "Недостаточно мест. Обновите поиск.")
+        if not await actions.redis.set(f"{actions.prefix}:{uid}:miniapp:send", "1", nx=True, ex=5):
+            raise HTTPException(429, "Подождите несколько секунд перед повтором.")
+        ref = await actions.save(uid, journey)
+        try:
+            await bot.send_message(
+                uid,
+                trip_card(journey, trip),
+                parse_mode="HTML",
+                reply_markup=trip_buttons(ref, trip.free_places),
+            )
+        except TelegramAPIError:
+            raise HTTPException(502, "Не удалось подтвердить отправку. Проверьте чат.") from None
+        return {"message": "Рейс отправлен в чат."}
+
+    app.mount("/", StaticFiles(directory=dist, html=True))
+    return app
+
+
+async def main():
+    config = load_config()
+    if config.proxy_token:
+        raise ConfigurationError("Для проверки подписи нужен токен Telegram.")
+    await db.initialize(config.database_path)
+    storage = create_storage(config.redis_url)
+    try:
+        await storage.redis.ping()
+        async with (
+            Bot(config.token) as bot,
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
+        ):
+            app = create_app(bot, Prosta(http), Actions(storage.redis, bot.id))
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app, host="0.0.0.0", port=8080, access_log=False, proxy_headers=False
+                )
+            )
+            await server.serve()
+    finally:
+        await storage.close()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(main())

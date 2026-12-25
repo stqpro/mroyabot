@@ -1,0 +1,11 @@
+services:
+  web:
+    environment:
+      WEBAPP_URL: ${WEBAPP_URL:?Set HTTPS origin for the Mini App}
+  miniapp:
+    extends:
+      file: docker-compose.yml
+      service: web
+    command: ["python", "-m", "app.miniapp"]
+    ports:
+      - "127.0.0.1:8080:8080"

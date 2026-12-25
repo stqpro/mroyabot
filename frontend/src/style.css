@@ -1,0 +1,152 @@
+* { box-sizing: border-box }
+body, h1, h2, h3 { margin: 0 }
+.app {
+  --bg: #f3f6fc; --surface: white; --text: #152643; --muted: #65768d;
+  --line: #e2e8f2; --accent: #205ee4; --tint: #eaf1ff; --subtle: #f5f8fc;
+  background: var(--bg); color: var(--text); min-height: 100dvh;
+  font: 550 16px/1.45 'Manrope Variable', sans-serif;
+  padding: env(safe-area-inset-top) 0 calc(32px + env(safe-area-inset-bottom));
+}
+.app.dark {
+  color-scheme: dark; --bg: #101725; --surface: #1d273a; --text: #f0f5ff; --muted: #a7b8d2;
+  --line: #303e56; --accent: #8dbaff; --tint: #243f67; --subtle: #243046;
+}
+main { width: min(94%, 900px); margin: auto }
+button, select, input { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer }
+button, i, .title span, .vehicle, .seats, .action, .calendar, .success {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+}
+button { font-weight: 750; transition: transform .15s }
+button:disabled { opacity: .4; cursor: default }
+button:not(:disabled):active { transform: scale(.97) }
+button:focus-visible, label:focus-within { outline: 3px solid #6aa9ff; outline-offset: 2px }
+svg { flex-shrink: 0; width: 20px; height: 20px }
+header, .brand, nav, .cities, .dates, .title, .counter, .city { display: flex; align-items: center }
+header { height: 82px; justify-content: space-between }
+.brand { font-size: 26px; font-weight: 850; gap: 10px; letter-spacing: -1px }
+i, .icon, .calendar, .swap { width: 42px; height: 42px; border-radius: 14px; background: var(--tint); color: var(--accent) }
+.brand i { background: #2564eb; color: white; transform: rotate(-6deg) }
+.brand svg { width: 27px; height: 27px; transform: rotate(6deg) }
+nav { gap: 4px; background: var(--surface); padding: 4px; border-radius: 16px; border: 1px solid var(--line) }
+nav button { color: var(--muted); font-size: 14px; padding: 10px 18px; border-radius: 12px }
+nav svg { width: 17px; height: 17px }
+nav [aria-pressed=true], .icon:hover { color: var(--accent); background: var(--tint) }
+nav b { background: #2564eb; color: white; border-radius: 10px; font-size: 11px; min-width: 17px; line-height: 17px }
+.hero {
+  aspect-ratio: 900/220; border-radius: 26px 26px 0 0;
+  background: #daedff url('./road.svg') right center / cover no-repeat;
+  color: #102c57; padding: 5.2% 5%; font-size: clamp(14px, 2vw, 18px);
+}
+.dark .hero { filter: brightness(.83) }
+h1 { font-size: clamp(32px, 5vw, 52px); letter-spacing: -.052em; line-height: 1.2; margin-bottom: 6px; font-weight: 820 }
+.hero span { color: #365679; font-weight: 650 }
+.panel, .empty, .row, .subscriptions {
+  background: var(--surface); border-radius: 20px; border: 1px solid var(--line);
+  box-shadow: 0 3px 9px #17305f05;
+}
+.panel, .subscriptions, .hero + .empty { position: relative; margin-top: -22px; box-shadow: 0 9px 22px #122e6210 }
+.panel { padding: 22px }
+.cities { gap: 16px }
+.city { flex: 1; min-width: 0; gap: 14px; padding: 12px 18px; background: var(--subtle); border-radius: 15px; color: var(--accent) }
+.city, .calendar { position: relative; overflow: hidden }
+.city span { min-width: 0; flex: 1 }
+.city strong { display: block; color: var(--text); font-size: 19px; line-height: 1.45; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+small { display: block; font-size: 13px; font-weight: 600; color: var(--muted) }
+.city svg:last-of-type { width: 16px; color: var(--muted) }
+select, input[type=date] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }
+select { background: var(--surface) }
+input[type=date]::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer }
+.swap { border-radius: 50%; flex-shrink: 0 }
+.dates { margin-top: 16px; gap: 10px }
+.dates button { display: block; flex: 1; background: var(--subtle); border-radius: 14px; padding: 10px 0; line-height: 1.4 }
+.dates small { margin-bottom: 3px; text-transform: capitalize }
+.dates [aria-pressed=true], .action.primary { color: white; background: #2564eb }
+[aria-pressed=true] small { color: #e0edff }
+.calendar { width: 64px; height: auto; align-self: stretch }
+.calendar svg { width: 23px; height: 23px }
+.title { gap: 15px; margin: 24px 0 12px }
+h2 { font-size: 24px; font-weight: 800; letter-spacing: -.04em }
+.title span { margin-left: auto; font-size: 13px; color: var(--muted); gap: 5px }
+.title svg, .seats svg { width: 16px; height: 16px }
+.icon { border-radius: 50%; color: var(--muted); background: var(--surface) }
+.rows { display: grid; gap: 10px }
+.row { width: 100%; display: grid; grid-template-columns: 1fr 2fr 1.3fr 136px; gap: 12px; align-items: center; padding: 18px 24px; text-align: left; border-radius: 16px }
+.time { font-size: 25px; letter-spacing: -.04em; font-weight: 800; font-variant-numeric: tabular-nums }
+.vehicle { font-weight: 600; font-size: 14px; color: var(--muted); justify-content: flex-start }
+.seats { justify-self: start; font-size: 13px; padding: 6px 11px; border-radius: 20px; color: #087656; background: #e2f8f0 }
+.seats.full { background: var(--subtle); color: var(--muted) }
+.seats.few { background: #fff3da; color: #945707 }
+.action { padding: 13px 18px; font-size: 15px; font-weight: 750; color: var(--accent); background: var(--tint); border-radius: 14px }
+.action svg { width: 18px; height: 18px }
+.action.watch { background: var(--subtle); color: var(--text) }
+@media(hover:hover) {
+  .row:hover, .dates button:hover, .calendar:hover, .city:hover { box-shadow: inset 0 0 0 1px #8fbbff }
+  .row:hover .action { background: #2867eb; color: white }
+}
+.empty { text-align: center; padding: 42px 18px }
+.empty > svg { width: 36px; height: 36px; color: var(--accent); margin-bottom: 10px }
+.empty p { color: var(--muted); margin: 10px auto; max-width: 370px }
+.empty .action { margin-top: 16px }
+.subscriptions { padding: 8px }
+.subscriptions .row { grid-template-columns: 42px 1fr 42px; border: 0; box-shadow: none }
+.subscriptions .row + .row { border-top: 1px solid var(--line) }
+.subscriptions small { margin-top: 5px }
+.subscriptions .empty { border: none; box-shadow: none }
+dialog { background: var(--surface); color: var(--text); padding: 0; border: 0; border-radius: 24px; width: min(430px, 95vw); max-width: none }
+dialog::backdrop { background: #07162f70; backdrop-filter: blur(3px) }
+.sheet { padding: 28px }
+.sheet h2 { margin-right: 35px; font-size: 22px }
+.sheet p, .when { color: var(--muted); font-size: 15px }
+.dismiss { position: absolute; top: 16px; right: 12px }
+.counter { margin-top: 20px; gap: 14px; border-block: 1px solid var(--line); padding-block: 14px }
+.counter div { margin-right: auto }
+.counter .icon { color: var(--accent); background: var(--tint) }
+.primary { width: 100%; margin-top: 6px; min-height: 50px }
+.primary.danger { background: #ce3844 }
+.sheet .error { color: #d33f4a }
+.sheet .success { color: #1ea27d }
+@media(max-width: 680px) {
+  main { width: 100%; padding: 0 13px }
+  header { height: 66px }
+  .brand { font-size: 20px; gap: 6px }
+  i, .brand i { width: 33px; height: 33px; border-radius: 11px }
+  .brand svg { width: 22px; height: 22px }
+  nav { padding: 3px; gap: 0; border-radius: 14px }
+  nav button { padding: 9px; gap: 5px; font-size: 12px }
+  nav svg { width: 15px; height: 15px }
+  .hero { background-image: linear-gradient(90deg, #daedffdb, #daedff8a 37%, transparent 52%), url('./road.svg'); aspect-ratio: 2.95; padding: 6% 4.5%; border-radius: 20px 20px 0 0; font-size: clamp(10px, 3vw, 15px) }
+  h1 { font-size: clamp(22px,6.6vw,36px); margin-bottom: 4px }
+  .panel, .subscriptions, .hero + .empty { margin-top: -12px; border-radius: 17px }
+  .panel { padding: 12px 10px }
+  .cities { gap: 6px }
+  .city { padding: 10px; gap: 6px; border-radius: 11px }
+  .city svg, .city svg:last-of-type { width: 14px }
+  .city strong { font-size: 15px }
+  .swap { width: 34px; height: 34px }
+  .swap svg { width: 18px }
+  .dates { margin-top: 10px; gap: 4px }
+  .dates button { padding: 8px 0; border-radius: 10px; font-size: 12px }
+  .dates small { font-size: 10px }
+  .calendar { width: 38px; border-radius: 10px }
+  .calendar svg { width: 19px }
+  small, .title span { font-size: 11px }
+  .title { margin: 17px 3px 10px; gap: 8px }
+  h2 { font-size: 20px }
+  .title .icon { width: 35px; height: 35px }
+  .rows { gap: 8px }
+  .row { grid-template-columns: 1fr 1.15fr 98px; gap: 4px; padding: 15px 13px }
+  .time { font-size: 22px }
+  .vehicle { display: none }
+  .seats { font-size: 11px; padding: 6px 8px; gap: 5px }
+  .row .action { padding: 12px 6px; font-size: 12px; border-radius: 11px; gap: 4px }
+  .action svg, .seats svg { width: 15px; height: 15px }
+  .subscriptions .row { gap: 8px; padding-inline: 5px; grid-template-columns: 33px 1fr 42px }
+  dialog { width: 100%; border-radius: 24px 24px 0 0; margin: auto 0 0 }
+  .sheet { padding: 24px 20px calc(22px + env(safe-area-inset-bottom)) }
+}
+@media(max-width: 370px) {
+  .city svg:first-child, nav svg { display: none }
+  .row { padding-inline: 9px; grid-template-columns: 1fr 1.2fr 86px }
+  .dates button { font-size: 11px }
+  .dates small { font-size: 9px }
+}
