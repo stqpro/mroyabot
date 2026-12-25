@@ -1,10 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { analyzeCommits } from "@semantic-release/commit-analyzer";
+import { analyzeCommits as analyzeConventionalCommits } from "@semantic-release/commit-analyzer";
 import semver from "semver";
 
 export const firstVersion = "4.0.0";
 export const rules = { preset: "conventionalcommits" };
+
+// Both the image build and semantic-release must choose the same release type.
+// The caller excludes explicit release skips before invoking this hook.
+export async function analyzeCommits(config, context) {
+  if (!context.commits.length) return null;
+  return (await analyzeConventionalCommits(config, context)) || "patch";
+}
 
 export function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -24,7 +31,7 @@ export async function plan(cwd, stable, runNumber) {
     const commits = history.split("\0").filter(Boolean).map(entry => ({
       hash: entry.slice(0, entry.indexOf("\n")),
       message: entry.slice(entry.indexOf("\n") + 1).trim(),
-    })).filter(({ message }) => !/\[skip release]|\[release skip]/i.test(message));
+    })).filter(({ message }) => !/\[skip\s+release]|\[release\s+skip]/i.test(message));
     const bump = await analyzeCommits(rules, { cwd, commits, logger: { log() {} } });
     if (stable && !bump && git(cwd, "rev-parse", last + "^{}") === git(cwd, "rev-parse", "HEAD")) {
       return { version: last.slice(1), publish: false };

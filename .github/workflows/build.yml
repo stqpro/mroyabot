@@ -47,9 +47,15 @@ jobs:
       - name: Версия сборки
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
         run: |
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "### MROYABOT $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PUBLISH" == true ]]; then
+            echo "После успешных проверок запланирован выпуск v$VERSION." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Стабильный релиз для этой сборки не запланирован." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"

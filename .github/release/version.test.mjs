@@ -28,7 +28,7 @@ test("development builds and Conventional Commits", async t => {
   git(cwd, "tag", "v4.0.0");
   assert.deepEqual(await plan(cwd, true, "16"), { version: "4.0.0", publish: false });
   commit("docs: update README");
-  assert.equal((await plan(cwd, true, "17")).publish, false);
+  assert.deepEqual(await plan(cwd, true, "17"), { version: "4.0.1", publish: true });
   commit("fix(api): validate schedule");
   assert.equal((await plan(cwd, false, "18")).version, "4.0.1-dev.18");
   assert.deepEqual(await plan(cwd, true, "19"), { version: "4.0.1", publish: true });
@@ -37,6 +37,39 @@ test("development builds and Conventional Commits", async t => {
   commit("refactor: remove legacy format\n\nBREAKING CHANGE: new payload");
   assert.equal((await plan(cwd, true, "21")).version, "5.0.0");
   assert.equal(git(cwd, "tag"), "v4.0.0");
+});
+
+test("a merge without Conventional Commits publishes one patch, only on master", async t => {
+  const { cwd, commit } = repository(t);
+  git(cwd, "tag", "v4.2.0");
+  git(cwd, "switch", "-q", "-c", "feature/webapp-booking");
+  commit("Add saved routes, shared sign-in and direct booking to the Telegram Mini App");
+  commit("Switch WebApp banners on Minsk time and add Telegram welcome assets");
+  git(cwd, "switch", "-q", "master");
+  git(cwd, "merge", "--no-ff", "-m", "Merge pull request #4 from example/feature/webapp-booking",
+    "feature/webapp-booking");
+  git(cwd, "push", "-q", "-u", "origin", "master", "--tags");
+
+  assert.deepEqual(await plan(cwd, false, "18"), { version: "4.2.1-dev.18", publish: false });
+  assert.deepEqual(await plan(cwd, true, "19"), { version: "4.2.1", publish: true });
+  const published = [];
+  const github = { async publish(_, { nextRelease }) { published.push(nextRelease.gitTag); } };
+  await release(cwd, "4.2.1", github);
+  assert.equal(git(cwd, "ls-remote", "--tags", "origin", "v4.2.1").split("\t")[0],
+    git(cwd, "rev-parse", "HEAD"));
+  assert.deepEqual(await plan(cwd, true, "20"), { version: "4.2.1", publish: false });
+  await release(cwd, "4.2.1", github);
+  assert.deepEqual(published, ["v4.2.1"]);
+});
+
+test("explicit release skips do not trigger the patch fallback", async t => {
+  const { cwd, commit } = repository(t);
+  git(cwd, "tag", "v4.2.0");
+  commit("feat: experimental flag [skip release]");
+  commit("Update docs [release skip]");
+  assert.deepEqual(await plan(cwd, true, "20"), { version: "4.2.1-dev.20", publish: false });
+  commit("Update dependencies");
+  assert.deepEqual(await plan(cwd, true, "21"), { version: "4.2.1", publish: true });
 });
 
 test("semantic-release tags only the tested master version on an isolated Git remote", async t => {
