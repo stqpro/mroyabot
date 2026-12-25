@@ -101,6 +101,9 @@ jobs:
             and .build == null and .environment.APP_VERSION == null'
           WEBAPP_URL=https://bot.example.com docker compose -f docker-compose.yml -f compose.miniapp.yml config --format json | jq -e '
             .services as $s | $s.web.image == $s.miniapp.image
+            and ([$s.web, $s.miniapp] | all(.environment |
+              .SEAT_CHECK_MINUTES == "1" and .DATE_CHECK_MINUTES == "5"
+              and .DELIVERY_SECONDS == "20" and .PROSTA_REQUESTS_PER_SECOND == "4"))
             and $s.miniapp.ports[0].host_ip == "127.0.0.1"
             and $s.miniapp.volumes == $s.web.volumes'
           WEBAPP_URL=https://bot.example.com CLOUDFLARE_TUNNEL_TOKEN=test-only \
@@ -122,6 +125,7 @@ jobs:
           import sys
           import bot
           from app.miniapp import DIST
+          assert (DIST / "launch" / "mroyabot.svg").read_bytes()
           assert (DIST / "index.html").is_file() and list((DIST / "assets").glob("*.js"))
           assert bot.__version__ == sys.argv[1]
           asyncio.run(bot.db.initialize(bot.load_config().database_path))

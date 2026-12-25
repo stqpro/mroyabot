@@ -1,14 +1,19 @@
 """Async prosta.by client. Never log URLs, bodies or exceptions containing personal data."""
 
 import asyncio
+import contextlib
+import hashlib
+import json
 import re
 from datetime import date
 from typing import Annotated, Literal
 
 import aiohttp
 from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from redis.exceptions import RedisError
 
 from .date_strings import expired, now
+from .traffic import ApiError, CarrierBusy, CarrierGuard, retry_seconds
 
 BASE_URL = "https://prosta.by"
 Name = Annotated[str, Field(min_length=1)]
@@ -18,10 +23,6 @@ Day = Annotated[
     AfterValidator(lambda value: date.fromisoformat(value).isoformat()),
 ]
 Time = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
-
-
-class ApiError(Exception):
-    """Safe, user-facing message."""
 
 
 class AccessDenied(ApiError):
@@ -132,13 +133,22 @@ class Journey(BaseModel):
 
 
 class Prosta:
-    def __init__(self, session: aiohttp.ClientSession, base_url=BASE_URL):
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        base_url=BASE_URL,
+        *,
+        guard: CarrierGuard | None = None,
+    ):
+        self.guard = guard
         self.session = session
         self.base_url = base_url
 
     async def _request(self, path, *, post=False, **kwargs):
         # Only safe reads are retried. Never follow redirects with credentials.
         for attempt in range(1 if post else 2):
+            if self.guard:
+                await self.guard.acquire()
             try:
                 async with self.session.request(
                     "POST" if post else "GET",
@@ -147,21 +157,32 @@ class Prosta:
                     allow_redirects=False,
                     **kwargs,
                 ) as response:
+                    if response.status == 429:
+                        delay = retry_seconds(response.headers.get("Retry-After"))
+                        if self.guard:
+                            await self.guard.report("limited", delay)
+                        raise CarrierBusy(delay)
                     if response.status in (401, 403):
                         raise AccessDenied(
                             "Доступ отклонён. Выйди через /logout и войди заново через /account."
                         )
                     if response.status != 200:
+                        if 500 <= response.status < 600 and self.guard:
+                            await self.guard.report("failure")
                         if 500 <= response.status < 600 and not post and attempt == 0:
                             await asyncio.sleep(0.3)
                             continue
                         break
                     data = await response.json()
             except (aiohttp.ClientError, TimeoutError, ValueError):
+                if self.guard:
+                    await self.guard.report("failure")
                 if not post and attempt == 0:
                     await asyncio.sleep(0.3)
                     continue
                 break
+            if self.guard:
+                await self.guard.report("ok" if isinstance(data, dict) else "failure")
             if isinstance(data, dict):
                 if data.get("status") == "ok":
                     return data
@@ -194,7 +215,22 @@ class Prosta:
                 routes[f"{b} – {a}"] = (b, a)
         return routes
 
-    async def schedule(self, day: str, departure: str, destination: str) -> Schedule:
+    async def schedule(
+        self, day: str, departure: str, destination: str, *, availability_only=False
+    ) -> Schedule:
+        # Only the calendar and background watches may consume this short-lived projection.
+        if self.guard:
+            route = json.dumps([day, departure, destination]).encode()
+            key = self.guard.prefix + ":availability:" + hashlib.sha256(route).hexdigest()
+            if availability_only:
+                try:
+                    raw = await self.guard.redis.get(key)
+                    if raw:
+                        cached = Schedule.model_validate_json(raw)
+                        if all(t.date == day for t in cached.trips):
+                            return cached
+                except (RedisError, ValidationError):
+                    pass
         data = await self._request(
             "/trips.get",
             params={
@@ -206,6 +242,12 @@ class Prosta:
         result = self._parse(Schedule, data)
         if any(t.date != day for t in result.trips):
             raise ApiError("Сервис вернул расписание на другую дату.")
+        if self.guard:
+            public = result.model_dump_json(
+                include={"trips": {"__all__": {"id", "time", "date", "free_places"}}}
+            )
+            with contextlib.suppress(RedisError):
+                await self.guard.redis.set(key, public, ex=10)
         return result
 
     async def check_trip(self, journey: Journey, *, reserve=False) -> Schedule:
@@ -234,12 +276,15 @@ class Prosta:
         data = await self._request("/api/user.check", params={"personal_token": token})
         return self._parse(User, data.get("user"))
 
-    async def tickets(self, token, mode) -> list[Ticket]:
+    async def all_tickets(self, token) -> list[Ticket]:
         data = await self._request("/api/tickets.get", params={"personal_token": token})
-        tickets = self._parse(list[Ticket], data.get("tickets"))
+        return self._parse(list[Ticket], data.get("tickets"))
+
+    async def tickets(self, token, mode) -> list[Ticket]:
+        tickets = await self.all_tickets(token)
         if mode == "archive":
             return [t for t in tickets if t.closed == 1]
-        statuses = {"booking": (1, 2), "reserve": (5,)}[mode]
+        statuses = {"booking": (1, 2, 3), "reserve": (5,)}[mode]
         return [t for t in tickets if t.closed == 0 and t.status in statuses]
 
     async def _change_ticket(self, token, mode, path, *, journey=None, ticket_id=None, **kwargs):

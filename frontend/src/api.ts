@@ -24,7 +24,15 @@ export type Schedule = { updated_at: string; trips: Trip[]; can_follow_date: boo
 export type Journey = { departure: string; destination: string; date: string }
 export type NextTicket = Journey & { time: string; pickup: string }
 export type NotificationTarget = Journey & { time: string; trip_id: number | null; places: number }
-export type Subscription = Journey & { id: string; time: string; places: number }
+export type Subscription = Journey & {
+  paused: boolean
+  muted: boolean
+  interval: number
+  checked_at: number | null
+  id: string
+  time: string
+  places: number
+}
 
 interface WebApp {
   initData: string

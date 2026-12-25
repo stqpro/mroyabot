@@ -162,6 +162,22 @@ class ApiTests(IsolatedAsyncioTestCase):
             await task
         self.assertEqual(len(self.requests), 2)
 
+    async def test_booking_reserve_and_archive_statuses(self):
+        self.tickets = [
+            {
+                "id": n,
+                "city_1": "A",
+                "city_2": "B",
+                "date": "2027-01-03",
+                "time": "09:00",
+                "status": status,
+                "closed": closed,
+            }
+            for n, (status, closed) in enumerate([(1, 0), (2, 0), (3, 0), (5, 0), (0, 1), (3, 1)])
+        ]
+        for mode, ids in [("booking", [0, 1, 2]), ("reserve", [3]), ("archive", [4, 5])]:
+            self.assertEqual([t.id for t in await self.api.tickets("dummy", mode)], ids)
+
     async def test_invalid_archive(self):
         with self.assertRaises(ApiError):
             await self.api.tickets("dummy", "archive")

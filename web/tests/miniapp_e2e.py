@@ -26,6 +26,7 @@ class Carrier(Prosta):
     """Only replace transport so the normal validation and order checks run."""
 
     def __init__(self):
+        self.guard = None
         self.items = defaultdict(list)
 
     async def _request(self, path, *, params=None, json=None, **kwargs):
@@ -124,6 +125,9 @@ async def serve():
                 ref = await actions.save(uid, trip)
                 _, markup = notification(trip, ref, "https://example.invalid")
                 result[key] = markup.inline_keyboard[0][0].web_app.url.split("?", 1)[1]
+            ticket = secrets.token_urlsafe(9)
+            await storage.redis.set(f"{actions.prefix}:{uid}:ticket:{ticket}", "2", ex=300)
+            result["ticket"] = "ticket=" + ticket
             return result
 
         app.mount("/", create_app(bot, Carrier(), actions, storage))

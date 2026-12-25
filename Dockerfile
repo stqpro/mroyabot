@@ -22,7 +22,7 @@ COPY web/app ./app
 COPY web/config/storage.py ./config/storage.py
 COPY web/bot.py .
 COPY --from=frontend /frontend/dist /frontend/dist
-RUN chmod -R a+rX /app
+RUN chmod -R a+rX /app /frontend/dist
 USER bot
 
 ARG APP_VERSION=0.0.0-local

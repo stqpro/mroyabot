@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .itinerary import calendar_file, ticket_time
+from .utils import dbworker as db
 from .utils.actions import Actions
 from .utils.data_requests import (
     BookingDetails,
@@ -76,6 +77,7 @@ def display_ticket(t: Ticket):
         "date": t.date,
         "time": ticket_time(t) or t.time,
         "cancelled": t.status == 0,
+        "awaiting": t.status == 1,
         "price": t.price,
         "pickup": text(t.station_1, "name"),
         "dropoff": text(t.station_2, "name"),
@@ -144,12 +146,14 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
             token = await api.check_code(confirm_id, body.code)
             await redis.delete(key)
             await state.set_state(None)
+            await db.watch(uid, reset=True)
             await state.set_data({"token": token})
         return {"authenticated": True}
 
     @router.post("/auth/logout")
     async def logout(uid: UserID):
         async with session(uid) as state:
+            await db.forget(uid)
             await state.clear()
             await redis.delete(sms_key(uid))
         return {"authenticated": False}
@@ -173,11 +177,12 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         token = (await context(uid).get_data()).get("token")
         if not token:
             return {"ticket": None}
+        await db.watch(uid)
         items = await api.tickets(token, "booking")
         current = now()
         upcoming = []
         for t in items:
-            if t.closed or t.status not in (1, 2):
+            if t.closed or t.status not in (1, 2, 3):
                 continue
             departure_time = ticket_time(t)
             if departure_time and not expired(t.date, departure_time, current):
@@ -196,10 +201,18 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         }
 
     @router.get("/tickets")
-    async def tickets(uid: UserID, mode: Literal["booking", "reserve", "archive"]):
+    async def tickets(uid: UserID, mode: Literal["booking", "reserve", "archive"], ref: str = ""):
         items = await api.tickets(await token_for(context(uid)), mode)
+        await db.watch(uid)
         items.sort(key=lambda t: (t.date, ticket_time(t) or t.time), reverse=mode == "archive")
-        return [display_ticket(t) for t in items]
+        result = [display_ticket(t) for t in items]
+        if re.fullmatch(r"[a-zA-Z0-9_-]{12}", ref):
+            value = await redis.get(f"{actions.prefix}:{uid}:ticket:{ref}")
+            if value:
+                for ticket in result:
+                    ticket["highlight"] = ticket["id"] == int(value)
+                result.sort(key=lambda t: not t["highlight"])
+        return result
 
     @router.post("/tickets/{ticket_id}/calendar")
     async def send_calendar(uid: UserID, ticket_id: int):
@@ -207,7 +220,7 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
         token = await token_for(context(uid))
         items = await api.tickets(token, "booking")
         ticket = next(
-            (t for t in items if t.id == ticket_id and not t.closed and t.status in (1, 2)), None
+            (t for t in items if t.id == ticket_id and not t.closed and t.status in (1, 2, 3)), None
         )
         departure = ticket_time(ticket) if ticket else None
         if not ticket or not departure or expired(ticket.date, departure):
@@ -234,6 +247,7 @@ def account_router(bot, api: Prosta, actions: Actions, storage: RedisStorage, us
                 raise HTTPException(404, "Заявка больше недоступна. Обновите поездки.")
             async with actions.once(uid, f"cancel:{mode}:{ticket_id}"):
                 await api.cancel(token, mode, ticket_id)
+                await db.after_order(uid, cancelled=ticket_id)
         return {"message": "Заявка отменена."}
 
     def order_key(uid, token, ref):

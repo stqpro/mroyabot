@@ -12,7 +12,6 @@ import {
   UserRound,
   Search,
   Send,
-  Trash2,
   UsersRound,
 } from 'lucide-react'
 import '@telegram-apps/telegram-ui/dist/styles.css'
@@ -31,9 +30,10 @@ import {
   type Subscription,
 } from './api'
 import { useData, Status } from './shared'
+import { Preferences, Subscriptions } from './notifications'
 import { Account, Trips } from './account'
 import { FindNext } from './planning'
-import { bannerAt, dayLabel, seats, arrival, travelTime, fare } from './dates'
+import { bannerAt, seats, arrival, travelTime, fare } from './dates'
 import { launchRef, useBackButton, haptic } from './telegram'
 import { Saved, Filters, defaults, NextTrip } from './search'
 import { SearchPanel, Details, type Choice } from './components'
@@ -74,10 +74,16 @@ function Hero({ title, subtitle }: { title: string; subtitle: string }) {
   )
 }
 
+const params = new URLSearchParams(location.search)
+const ticketLink = params.get('ticket') || ''
+
 function App() {
   const [dark, setDark] = useState(tg?.colorScheme === 'dark')
-  const [tab, setTab] = useState<Tab>('Поиск')
-  const [mode, setMode] = useState<TicketMode>('booking')
+  const [tab, setTab] = useState<Tab>(ticketLink ? 'Поездки' : 'Поиск')
+  const [ticketRef, setTicketRef] = useState(ticketLink)
+  const [mode, setMode] = useState<TicketMode>(
+    ticketLink && params.get('mode') === 'reserve' ? 'reserve' : 'booking',
+  )
   const search = tab === 'Поиск'
   const [, , title, subtitle] = tabs.find(([name]) => name === tab)!
   const [filter, setFilter] = useState(defaults)
@@ -108,6 +114,7 @@ function App() {
     updateRoutes([j.departure, j.destination])
   }
   function go(page: Tab) {
+    setTicketRef('')
     if (page !== tab) haptic()
     setLaunch(null)
     setNotice('')
@@ -194,7 +201,7 @@ function App() {
     />
   )
   useEffect(() => {
-    if (!search || !authorized || choice) return
+    if ((!search && tab !== 'Подписки') || !authorized || choice) return
     const tick = () => {
       if (!document.hidden) refresh()
     }
@@ -204,7 +211,7 @@ function App() {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [search, authorized, choice])
+  }, [search, tab, authorized, choice])
   useEffect(() => {
     tg?.ready()
     tg?.expand()
@@ -370,7 +377,7 @@ function App() {
                           {watched ? (
                             <>
                               <BellRing />
-                              Слежу
+                              {watched.paused || watched.muted ? 'Пауза' : 'Слежу'}
                             </>
                           ) : free ? (
                             <>
@@ -395,6 +402,7 @@ function App() {
         ) : tab === 'Профиль' ? (
           <section className="panel">
             <Account />
+            <Preferences changed={refresh} />
             {directory.data && <small className="version">МрояБот · {directory.data.version}</small>}
           </section>
         ) : tab === 'Поездки' ? (
@@ -403,7 +411,11 @@ function App() {
               <Trips
                 mode={mode}
                 reverse={reverse}
-                change={setMode}
+                ticketRef={ticketRef}
+                change={(m) => {
+                  setTicketRef('')
+                  setMode(m)
+                }}
                 routes={routes ?? []}
                 search={(r) => {
                   setFilter(defaults)
@@ -429,31 +441,17 @@ function App() {
                 </button>
               </div>
             ) : (
-              <div className="rows">
-                {list.map((s) => (
-                  <div className="row" key={s.id}>
-                    <i>
-                      <Bell />
-                    </i>
-                    <div>
-                      <strong>
-                        {s.departure} → {s.destination}
-                      </strong>
-                      <small>
-                        {dayLabel(s.date)} ·{' '}
-                        {s.time ? s.time + ' · ' + seats(s.places) : 'Открытие бронирования'}
-                      </small>
-                    </div>
-                    <button
-                      className="icon"
-                      aria-label="Удалить подписку"
-                      onClick={() => setChoice({ kind: 'remove', item: s })}
-                    >
-                      <Trash2 />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <Subscriptions
+                items={list}
+                remove={(item) => setChoice({ kind: 'remove', item })}
+                visit={({ departure, destination, date }) => {
+                  setFilter(defaults)
+                  select({ departure, destination, date })
+                  go('Поиск')
+                }}
+                profile={() => go('Профиль')}
+                refresh={refresh}
+              />
             )}
           </div>
         )}

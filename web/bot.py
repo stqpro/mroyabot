@@ -12,12 +12,14 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app import __version__
 from app.handlers import cabinet, common, trip_search
-from app.notifications import deliver, scan
+from app.notifications import PollSchedule, deliver, scan
+from app.ticket_alerts import monitor
 from app.utils import dbworker as db
 from app.utils.actions import Actions
 from app.utils.config_reader import Config, ConfigurationError, load_config
 from app.utils.data_requests import Prosta
 from app.utils.date_strings import MINSK
+from app.utils.traffic import CarrierGuard
 from config.storage import create_storage
 
 COMMANDS = [
@@ -94,28 +96,34 @@ def dispatcher(admin_id, storage, api, actions, webapp_url=None):
     return dp
 
 
-def scheduler_for(bot, api, actions, webapp_url=None):
+def scheduler_for(bot, api, actions, storage, config):
     scheduler = AsyncIOScheduler(
         timezone=MINSK,
         job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 60},
     )
-    # One scan shares the schedule for users watching the same route and date.
-    last_date_check = None
+    intervals = config.intervals
+    polls = PollSchedule(intervals)
+    start = datetime.now(MINSK) + timedelta(seconds=2)
 
     async def check_routes():
-        nonlocal last_date_check
-        current = datetime.now(MINSK)
-        include_dates = last_date_check is None or current - last_date_check >= timedelta(
-            minutes=29
+        elapsed = (datetime.now(MINSK) - start).total_seconds()
+        minute = max(0, int(elapsed // 60))
+        missed = max(0, minute - polls.last - 1)
+        seats, dates = polls.due(minute)
+        await scan(
+            api, include_dates=dates, include_seats=seats, guard=api.guard, missed=missed, spread=45
         )
-        await scan(api, include_dates=include_dates)
-        if include_dates:
-            last_date_check = current
 
-    start = datetime.now(MINSK) + timedelta(seconds=2)
-    scheduler.add_job(check_routes, "interval", minutes=3, next_run_time=start)
+    scheduler.add_job(check_routes, "interval", minutes=1, next_run_time=start)
     scheduler.add_job(
-        deliver, "interval", args=(bot, actions, webapp_url), seconds=20, next_run_time=start
+        monitor, "interval", args=(api, storage, bot.id), minutes=1, next_run_time=start
+    )
+    scheduler.add_job(
+        deliver,
+        "interval",
+        args=(bot, actions, config.webapp_url),
+        seconds=intervals.delivery,
+        next_run_time=start,
     )
     return scheduler
 
@@ -131,11 +139,13 @@ async def main():
             await create_bot(config) as bot,
             aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
         ):
-            api = Prosta(http)
+            api = Prosta(
+                http, guard=CarrierGuard(storage.redis, config.intervals.requests_per_second)
+            )
             actions = Actions(storage.redis, bot.id)
             dp = dispatcher(config.admin_id, storage, api, actions, config.webapp_url)
             await bot.set_my_commands(COMMANDS)
-            scheduler = scheduler_for(bot, api, actions, config.webapp_url)
+            scheduler = scheduler_for(bot, api, actions, storage, config)
             scheduler.start()
             try:
                 await dp.start_polling(

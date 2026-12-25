@@ -10,6 +10,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 
 from ..messages.formatter import button, inline, keyboard, ticket_text
+from ..utils import dbworker as db
 from ..utils.actions import Actions, Cancel
 from ..utils.data_requests import ApiError, Prosta
 from .common import authorized, confirm, reset, start
@@ -48,7 +49,8 @@ async def cabinet_start(message: Message, state: FSMContext, api: Prosta):
             "Для входа и управления заявками отправь свой номер. Бот передаст его prosta.by для отправки SMS. "
             "Данные сессии, включая токен, хранятся в Redis до суток после обновления. "
             "Для выхода используй /logout. Telegram ID и подписки хранятся в SQLite до срабатывания, "
-            "удаления или окончания поездки. Управление подписками — /following.",
+            "удаления или окончания поездки. Управление подписками — /following. "
+            "Для напоминаний бот сохраняет сведения о поездке до отправления. /logout удаляет их.",
             reply_markup=ReplyKeyboardMarkup(
                 keyboard=[[KeyboardButton(text="Отправить контакт", request_contact=True)]],
                 resize_keyboard=True,
@@ -56,6 +58,7 @@ async def cabinet_start(message: Message, state: FSMContext, api: Prosta):
         )
         return
     user = await api.user(token)
+    await db.watch(message.chat.id)
     name = escape(user.fio) if user.fio else "не задана. Укажи её для бронирования."
     await state.set_state(Cabinet.menu)
     await message.answer(
@@ -65,6 +68,7 @@ async def cabinet_start(message: Message, state: FSMContext, api: Prosta):
 
 
 async def logout(message: Message, state: FSMContext):
+    await db.forget(message.chat.id)
     await state.clear()
     await message.answer("Сессия завершена. Подписки можно удалить через /following.")
     await start(message, state)
@@ -87,6 +91,7 @@ async def code_sent(message: Message, state: FSMContext, api: Prosta):
     if not re.fullmatch(r"[0-9]{3,10}", code):
         raise ApiError("Введи цифры из SMS.")
     token = await api.check_code(data["confirm_id"], code)
+    await db.watch(message.chat.id, reset=True)
     await state.set_data({"token": token})
     await cabinet_start(message, state, api)
 
@@ -158,6 +163,7 @@ async def cancel_ticket(
         raise ApiError("Заявка больше недоступна. Обнови список в /account.")
     async with actions.once(query.from_user.id, f"cancel:{mode}:{key}"):
         await api.cancel(token, mode, key)
+        await db.after_order(query.from_user.id, cancelled=key)
     await query.message.edit_text("Заявка отменена.")
 
 

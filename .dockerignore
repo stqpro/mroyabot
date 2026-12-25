@@ -19,3 +19,4 @@ frontend/*
 !frontend/tsconfig.json
 !frontend/index.html
 !frontend/src/
+!frontend/public/

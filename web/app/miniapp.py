@@ -19,14 +19,14 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field, StrictBool
 
 from app import __version__
 from app.availability import Availability
 from app.messages.formatter import trip_buttons, trip_card
 from app.utils import dbworker as db
 from app.utils.actions import Actions
-from app.utils.config_reader import ConfigurationError, load_config
+from app.utils.config_reader import ConfigurationError, Intervals, load_config
 from app.utils.data_requests import (
     AccessDenied,
     ApiError,
@@ -36,6 +36,7 @@ from app.utils.data_requests import (
     UncertainResult,
 )
 from app.utils.date_strings import expired, now
+from app.utils.traffic import CarrierBusy, CarrierGuard
 from app.web_account import Form, account_router
 from config.storage import create_storage
 
@@ -46,6 +47,11 @@ class RouteChange(Form):
     departure: str
     destination: str
     favorite: bool | None = None
+
+
+class EditSubscription(Form):
+    places: int | None = Field(default=None, ge=1, le=4)
+    paused: bool | None = None
 
 
 class Selection(Journey):
@@ -66,7 +72,15 @@ def telegram_user(token: str, authorization: str) -> int:
     raise HTTPException(401, "Откройте приложение заново через меню бота.")
 
 
-def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, dist: Path = DIST):
+def create_app(
+    bot: Bot,
+    api: Prosta,
+    actions: Actions,
+    storage: RedisStorage,
+    dist: Path = DIST,
+    intervals: Intervals | None = None,
+):
+    intervals = intervals or Intervals()
     app = FastAPI(openapi_url=None)
     availability = Availability(api)
     routes = {}
@@ -93,6 +107,10 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
 
     @app.exception_handler(ApiError)
     async def upstream_error(request, exc):
+        if isinstance(exc, CarrierBusy):
+            return JSONResponse(
+                {"detail": str(exc)}, status_code=503, headers={"Retry-After": str(exc.seconds)}
+            )
         if request.url.path == "/api/auth/verify":
             return JSONResponse(
                 {"detail": "Не удалось войти. Проверьте код или запросите новый через минуту."},
@@ -220,9 +238,28 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
             "can_follow_date": not result.trips and date > now().date(),
         }
 
+    @app.get("/api/preferences")
+    async def get_preferences(uid: UserID):
+        return await db.preferences(uid)
+
+    @app.patch("/api/preferences")
+    async def change_preferences(uid: UserID, body: dict[str, StrictBool]):
+        if not body or body.keys() - db.DEFAULTS.keys():
+            raise HTTPException(422, "Проверьте настройки уведомлений.")
+        return await db.preferences(uid, body)
+
+    @app.patch("/api/subscriptions/{key}")
+    async def change_subscription(uid: UserID, key: str, body: EditSubscription):
+        if body.places is None and body.paused is None:
+            raise HTTPException(422, "Укажите число мест или состояние подписки.")
+        if not await db.edit_subscription(uid, key, body.places, body.paused):
+            raise HTTPException(404, "Подписка недоступна для изменения.")
+        return {"message": "Подписка обновлена."}
+
     @app.get("/api/subscriptions")
     async def subscriptions(uid: UserID):
         await db.clear_expired()
+        prefs = await db.preferences(uid)
         return [
             {
                 "id": item.id,
@@ -231,6 +268,10 @@ def create_app(bot: Bot, api: Prosta, actions: Actions, storage: RedisStorage, d
                 "date": item.day,
                 "time": item.time,
                 "places": item.places,
+                "paused": item.paused,
+                "muted": not prefs["seats" if item.time else "dates"],
+                "checked_at": item.checked_at,
+                "interval": intervals.seats if item.time else intervals.dates,
             }
             for item in await db.subscriptions(uid)
         ]
@@ -300,7 +341,15 @@ async def main():
             Bot(config.token) as bot,
             aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=12), trust_env=True) as http,
         ):
-            app = create_app(bot, Prosta(http), Actions(storage.redis, bot.id), storage)
+            app = create_app(
+                bot,
+                Prosta(
+                    http, guard=CarrierGuard(storage.redis, config.intervals.requests_per_second)
+                ),
+                Actions(storage.redis, bot.id),
+                storage,
+                intervals=config.intervals,
+            )
             server = uvicorn.Server(
                 uvicorn.Config(
                     app, host="0.0.0.0", port=8080, access_log=False, proxy_headers=False

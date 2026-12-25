@@ -11,6 +11,7 @@ from ..messages.formatter import button, inline, keyboard, route
 from ..utils import dbworker as db
 from ..utils.actions import Remove
 from ..utils.data_requests import ApiError
+from ..utils.traffic import CarrierGuard
 
 log = logging.getLogger(__name__)
 
@@ -68,8 +69,11 @@ async def following(message: Message):
     items = await db.subscriptions(message.chat.id)
     if not items:
         await message.answer("Отслеживаемые рейсы и даты не найдены.")
+    preferences = await db.preferences(message.chat.id)
     for item in items:
         title = f"Нужно мест — {item.places}" if item.time else "Ожидается открытие бронирования"
+        if item.paused or not preferences["seats" if item.time else "dates"]:
+            title += " · На паузе"
         action = Remove(key=item.id, is_date=not item.time)
         await message.answer(
             f"{route(item.journey())}\n{title}", reply_markup=inline([button("Удалить", action)])
@@ -99,9 +103,12 @@ async def unfollow(query: CallbackQuery, callback_data: Remove):
         )
 
 
-async def stats(message: Message):
+async def stats(message: Message, actions):
     users, total = await db.stats()
-    await message.answer(f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}")
+    summary = await CarrierGuard(actions.redis).summary()
+    await message.answer(
+        f"Отслеживаемых рейсов — {total}\nПользователей с подписками — {users}" + summary
+    )
 
 
 async def stale(query: CallbackQuery):

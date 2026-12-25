@@ -7,6 +7,7 @@ from typing import Literal
 from aiogram.filters.callback_data import CallbackData
 from redis.asyncio import Redis
 
+from . import dbworker as db
 from .data_requests import ApiError, BookingDetails, Journey, Prosta, UncertainResult
 from .date_strings import expired
 
@@ -78,4 +79,9 @@ class Actions:
         if expired(journey.date, journey.time):
             raise ApiError("Рейс уже отправился.")
         async with self.once(uid, f"trip:{journey.trip_id}", success_ttl=90):
-            await api.create(token, journey, station_id, reviewed=reviewed)
+            try:
+                await api.create(token, journey, station_id, reviewed=reviewed)
+            except UncertainResult:
+                await db.after_order(uid)
+                raise
+            await db.after_order(uid)
