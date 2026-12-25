@@ -420,7 +420,7 @@ test('track a range, validate the bounds, edit it and reopen the filtered schedu
   await button(page, 'Отслеживать по времени').click()
   const d = page.getByRole('dialog')
   await button(d, 'Вечер').click()
-  await d.getByLabel('До включительно').fill('10:00')
+  await d.getByRole('group', { name: 'До включительно' }).getByLabel('Часы').selectOption('10')
   await expect(button(d, 'Отслеживать')).toBeDisabled()
   await button(d, 'Вечер').click()
   await d.getByLabel('Нужно мест').selectOption('2')
@@ -430,10 +430,13 @@ test('track a range, validate the bounds, edit it and reopen the filtered schedu
   await page.locator('nav button').filter({ hasText: 'Подписки' }).click()
   await expect(page.locator('.watch-date')).toContainText('18:00–23:59')
   await button(page, 'Изменить время').click()
-  await d.getByLabel('Отправление с').fill('13:00')
+  const from = d.getByRole('group', { name: 'Отправление с' })
+  await expect(from.getByLabel('Часы')).toHaveValue('18')
+  await from.getByLabel('Часы').selectOption('13')
+  await from.getByLabel('Минуты').selectOption('07')
   await button(d, 'Сохранить').click()
   await button(d, 'Готово').click()
-  await expect(page.locator('.watch-date')).toContainText('13:00–23:59')
+  await expect(page.locator('.watch-date')).toContainText('13:07–23:59')
   await button(page, 'Приостановить').click()
   await expect(button(page, 'Возобновить')).toBeVisible()
   await button(page, 'Расписание').click()
@@ -564,3 +567,37 @@ for (const mode of ['reject', 'throw', 'silent']) {
     expect(await page.evaluate(() => Telegram.WebApp.calls)).toHaveLength(3)
   })
 }
+
+test.describe('24-hour time with a 12-hour device locale', () => {
+  test.use({ locale: 'en-US' })
+  test('presets and manual selection keep hours and minutes in 24-hour format', async ({ page }) => {
+    await open(page, 'date')
+    await button(page, 'Отслеживать по времени').click()
+    const dialog = page.getByRole('dialog')
+    const from = dialog.getByRole('group', { name: 'Отправление с' })
+    const to = dialog.getByRole('group', { name: 'До включительно' })
+    await expect(from.getByLabel('Часы').locator('option')).toHaveCount(24)
+    await expect(to.getByLabel('Минуты').locator('option')).toHaveCount(60)
+    for (const [preset, a, b] of [
+      ['Весь день', '00:00', '23:59'],
+      ['Утро', '00:00', '11:59'],
+      ['День', '12:00', '17:59'],
+      ['Вечер', '18:00', '23:59'],
+    ]) {
+      await button(dialog, preset).click()
+      for (const [group, expected] of [
+        [from, a],
+        [to, b],
+      ]) {
+        const parts = await group.locator('option:checked').allTextContents()
+        expect(parts.join(':')).toBe(expected)
+      }
+    }
+    await to.getByLabel('Часы').selectOption('18')
+    await to.getByLabel('Минуты').selectOption('05')
+    await button(dialog, 'Отслеживать').click()
+    await button(dialog, 'Готово').click()
+    await page.locator('nav button').filter({ hasText: 'Подписки' }).click()
+    await expect(page.locator('.watch-date')).toContainText('18:00–18:05')
+  })
+})
