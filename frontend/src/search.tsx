@@ -12,6 +12,7 @@ import {
 import type { Route, SavedRoutes, Journey, NextTicket } from './api'
 import { countdown, dayLabel, periods } from './dates'
 import { useData } from './shared'
+import { TimeRange } from './time-range'
 
 export function NextTrip({
   routes,
@@ -200,24 +201,12 @@ export function Filters({
         <div className="filters stack">
           {open && (
             <>
-              <div className="times">
-                <label>
-                  Отправление с
-                  <input
-                    type="time"
-                    value={filter.from}
-                    onChange={(e) => change({ ...filter, from: e.target.value })}
-                  />
-                </label>
-                <label>
-                  До включительно
-                  <input
-                    type="time"
-                    value={filter.to}
-                    onChange={(e) => change({ ...filter, to: e.target.value })}
-                  />
-                </label>
-              </div>
+              <TimeRange
+                from={filter.from}
+                to={filter.to}
+                onFromChange={(from) => change({ ...filter, from })}
+                onToChange={(to) => change({ ...filter, to })}
+              />
               {filter.to && filter.to < filter.from && (
                 <small className="error">Конец интервала раньше начала.</small>
               )}

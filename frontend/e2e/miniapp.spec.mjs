@@ -575,6 +575,53 @@ for (const mode of ['reject', 'throw', 'silent']) {
 
 test.describe('24-hour time with a 12-hour device locale', () => {
   test.use({ locale: 'en-US' })
+  test.describe('touchscreen search filters', () => {
+    test.use({ hasTouch: true, viewport: { width: 320, height: 740 } })
+    test('show 24-hour bounds, clear touch outlines and retain keyboard focus', async ({ page }) => {
+      await open(page, 'date')
+      await button(page, 'Фильтры').tap()
+      const filters = page.locator('.filters')
+      const from = filters.getByRole('group', { name: 'Отправление с' })
+      const to = filters.getByRole('group', { name: 'До включительно' })
+      const hour = from.getByLabel('Часы')
+      const minute = from.getByLabel('Минуты')
+      const selected = filters.locator('option:checked')
+      await expect(selected).toHaveText(['00', '00', '23', '59'])
+      await expect(filters.locator('input[type=time]')).toHaveCount(0)
+      await expect(button(page, 'Сбросить')).toHaveCount(0)
+      await button(page, 'Вечер').tap()
+      await expect(selected).toHaveText(['18', '00', '23', '59'])
+      await hour.tap()
+      // selectOption updates the DOM but cannot dismiss Chromium's native popup.
+      await page.keyboard.press('Escape')
+      await hour.selectOption('13')
+      await expect(hour).toBeFocused()
+      await expect(hour).toHaveCSS('outline-style', 'none')
+      await expect(from).toHaveCSS('outline-style', 'none')
+      await page.keyboard.press('Tab')
+      await expect(minute).toBeFocused()
+      await expect(minute).toHaveCSS('outline-style', 'solid')
+      await minute.selectOption('07')
+      await to.getByLabel('Часы').selectOption('14')
+      await to.getByLabel('Минуты').selectOption('30')
+      await expect(filters).toContainText('13:07 – 14:30')
+      await expect(page.locator('.departure')).toHaveCount(1)
+      await expect(page.locator('.departure')).toContainText('14:30')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await button(page, 'Отслеживать по времени').tap()
+      await expect(page.getByRole('dialog').locator('.times option:checked')).toHaveText([
+        '13',
+        '07',
+        '14',
+        '30',
+      ])
+      await button(page, 'Закрыть').tap()
+      await button(page, 'Сбросить').tap()
+      await expect(selected).toHaveText(['00', '00', '23', '59'])
+      await expect(page.locator('.departure')).toHaveCount(5)
+    })
+  })
+
   test('presets and manual selection keep hours and minutes in 24-hour format', async ({ page }) => {
     await open(page, 'date')
     await button(page, 'Отслеживать по времени').click()
