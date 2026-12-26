@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
-import { BellRing, Check, ChevronDown, Clock3, Pencil, X } from 'lucide-react'
+import { BellRing, Check, Clock3, Pencil, X } from 'lucide-react'
 import { request, type Journey, type Subscription } from './api'
 import { dayLabel, periods, seats } from './dates'
+import { TimeRange } from './time-range'
 import { haptic, useBackButton } from './telegram'
 
 type Window = { from: string; to: string; minimum: number }
@@ -56,50 +57,6 @@ export function RangeButton({
         />
       )}
     </>
-  )
-}
-
-// Native time inputs can render AM/PM even when the page language is Russian.
-const minutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
-const hours = minutes.slice(0, 24)
-
-function Time24({
-  label,
-  value,
-  change,
-}: {
-  label: string
-  value: string
-  change: (value: string) => void
-}) {
-  const [hour, minute] = value.split(':')
-  return (
-    <fieldset className="range-time">
-      <legend>{label}</legend>
-      <div className="time-parts">
-        <span>
-          <select aria-label="Часы" value={hour} onChange={(e) => change(e.target.value + ':' + minute)}>
-            {hours.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-          <ChevronDown aria-hidden="true" />
-        </span>
-        <span aria-hidden="true">:</span>
-        <span>
-          <select
-            aria-label="Минуты"
-            value={minute}
-            onChange={(e) => change(hour + ':' + e.target.value)}
-          >
-            {minutes.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-          <ChevronDown aria-hidden="true" />
-        </span>
-      </div>
-    </fieldset>
   )
 }
 
@@ -195,10 +152,7 @@ function RangeEditor({
                 </button>
               ))}
             </div>
-            <div className="times">
-              <Time24 label="Отправление с" value={from} change={start} />
-              <Time24 label="До включительно" value={to} change={end} />
-            </div>
+            <TimeRange from={from} to={to} onFromChange={start} onToChange={end} />
             {from > to && <small className="error">Конец диапазона раньше начала.</small>}
             <label>
               Нужно мест
