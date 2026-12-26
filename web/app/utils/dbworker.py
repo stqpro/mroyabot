@@ -272,7 +272,7 @@ DEFAULTS = {
     "confirmation": True,
     "cancellation": True,
     "reschedule": True,
-    "vehicle": True,
+    "vehicle": False,
     "driver": False,
 }
 

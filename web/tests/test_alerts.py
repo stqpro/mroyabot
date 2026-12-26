@@ -162,10 +162,25 @@ class Alerts(IsolatedAsyncioTestCase):
         (event,) = await self.sync([self.ticket])
         self.assertEqual(event.kind, "driver")
 
+    async def test_vehicle_assignment_and_change_are_opt_in(self):
+        self.assertFalse((await db.preferences(42))["vehicle"])
+        await self.sync([self.ticket])
+        self.ticket.car = {"mark": "Ford"}
+        self.assertFalse(await self.sync([self.ticket]))
+        await db.preferences(42, {"dates": False})
+        self.ticket.car = {"mark": "Mercedes"}
+        self.assertFalse(await self.sync([self.ticket]))
+
+        await db.preferences(42, {"vehicle": True})
+        await db.initialize(self.path)
+        self.ticket.car = {"mark": "Fiat"}
+        (event,) = await self.sync([self.ticket])
+        self.assertEqual(event.kind, "vehicle")
+
     async def test_changes_respect_settings_and_clear_on_logout(self):
         await self.sync([self.ticket])
         self.assertFalse((await db.preferences(42))["driver"])
-        await db.preferences(42, {"driver": True})
+        await db.preferences(42, {"driver": True, "vehicle": True})
         self.ticket.driver = {"id": 456}
         self.ticket.car = {"mark": "Ford"}
         self.ticket.date = (now().date() + timedelta(days=3)).isoformat()
@@ -209,6 +224,7 @@ class Alerts(IsolatedAsyncioTestCase):
         self.assertFalse(await alerts.pending(alert.id))
 
     async def test_unchanged_reserve_keeps_latest_vehicle_alert(self):
+        await db.preferences(42, {"vehicle": True})
         self.ticket.status = 5
         await self.sync([self.ticket])
         self.ticket.car = {"mark": "Ford"}
